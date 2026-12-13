@@ -86,7 +86,7 @@ HTTP  app/api/guest_menu.py  ── GuestRoute (no-store, 503 try_again), Curren
 **Контекст.** Корзина общая для всех устройств визита и функций ИИ. Одновременно: два телефона жмут «+», бот добавляет позицию, гость отправляет заказ (#12), официант закрывает визит (#21). Нужны: корректное слияние одинаковых позиций (`UNIQUE (tenant_id, visit_id, menu_item_id, comment)`), лимиты qty и числа строк, отсутствие изменений корзины закрытого визита. Одинаково в `single` и `scaled` (без Redis-блокировок).
 
 **Решение.**
-1. Каждая мутация в одной транзакции начинает с `SELECT id FROM visits WHERE tenant_id = :t AND id = :v AND status = 'open' FOR UPDATE` (`_lock_open_visit`). Нет строки — `VisitClosedError` → 401 `visit_closed` (визит закрыли между `current_guest` и мутацией). Мутации одной корзины сериализуются, корзины разных визитов не мешают друг другу.
+1. Каждая мутация в одной транзакции начинает с `SELECT id FROM visits WHERE tenant_id = :t AND id = :v AND status = 'open' FOR UPDATE` (`cart.lock_open_visit`). Нет строки — `VisitClosedError` → 401 `visit_closed` (визит закрыли между `current_guest` и мутацией). Мутации одной корзины сериализуются, корзины разных визитов не мешают друг другу.
 2. Под блокировкой — проверки лимитов (`COUNT(*)` строк визита ≤ `max_lines`, `qty` ≤ `max_qty`) и запись.
 3. Добавление: `INSERT … ON CONFLICT (tenant_id, visit_id, menu_item_id, comment) DO UPDATE SET qty = cart_items.qty + excluded.qty, price_at_add = excluded.price_at_add, price_tier = excluded.price_tier, updated_at = now() WHERE cart_items.qty + excluded.qty <= :max_qty RETURNING id`. Пустой `RETURNING` (строка есть, сумма превышает лимит) → `CartQtyLimitError`. Новая строка при `count >= max_lines` → `CartLinesLimitError` (проверка до INSERT; слияние в существующую строку лимит строк не трогает).
 4. Правка комментария, совпавшего с комментарием другой строки той же позиции, **сливает** строки: qty суммируется (≤ `max_qty`, иначе `CartQtyLimitError`, ничего не меняется), правимая строка удаляется, в ответе — оставшаяся строка. Порядок строк — по `created_at` (UUIDv7 `id`) — стабилен.
@@ -224,10 +224,10 @@ POST при совпадении позиции и нормализованно�
 **Добавление в корзину (экран или функция ИИ `cart_add`).**
 1. (HTTP) `current_guest` → `GuestContext`; `enforce_cart_rate_limit`; валидация тела.
 2. `cart.add_item(session, ctx, limits, menu_item_id, qty, comment)`:
-   `normalize_comment` → длина ≤ `limits.comment_max` → `qty ≤ limits.max_qty` → `_lock_open_visit` → `menu.resolve_orderable_item` (видимость, цена по тарифу; стоп-лист → `MenuItemUnavailableError`) → `COUNT` строк, если строки с таким ключом нет → UPSERT с `WHERE qty_sum ≤ max` → `touch_visit` → `_load_cart` → `COMMIT` → `GuestCartOut`.
+   `normalize_comment` → длина ≤ `limits.comment_max` → `qty ≤ limits.max_qty` → `lock_open_visit` → `menu.resolve_orderable_item` (видимость, цена по тарифу; стоп-лист → `MenuItemUnavailableError`) → `COUNT` строк, если строки с таким ключом нет → UPSERT с `WHERE qty_sum ≤ max` → `touch_visit` → `_load_cart` → `COMMIT` → `GuestCartOut`.
 3. (HTTP) исключения → `api_error`; ИИ — `tool_result` с кодом.
 
-**Отправка заказа (#12, для согласования).** `_lock_open_visit` (тот же помощник, экспортируется как `lock_open_visit`) → `_load_cart` → проверки INT-3 → INSERT заказа → `DELETE cart_items` визита → `COMMIT`.
+**Отправка заказа (#12, для согласования).** `cart.lock_open_visit` (тот же помощник, что у мутаций корзины) → `_load_cart` → проверки INT-3 → INSERT заказа → `DELETE cart_items` визита → `COMMIT`.
 
 ## События и фоновые задачи
 
@@ -314,7 +314,7 @@ frontend/src/api/client.ts           # getMenu, getDish, getCart, addCartItem, u
                                      # requestJson принимает PATCH/DELETE; KNOWN_ERROR_CODES дополнен
 ```
 
-Developer: `backend/app/main.py` — `app.include_router(guest_menu.router)`; `app/api/guest.py` — `_check_entry_rate_limit` и `_exception_chain_names` через `app/api/rate_limits.py` без изменения поведения.
+Developer: `backend/app/main.py` — `app.include_router(guest_menu.router)`; `GZipMiddleware(minimum_size=1024)` в `create_app` — **только после решения владельца по вопросу 3** (ADR-10.6; в стабах не добавлен); `app/api/guest.py` — `_check_entry_rate_limit` и `_exception_chain_names` через `app/api/rate_limits.py` без изменения поведения.
 
 Уточнения при создании стабов:
 - `MenuSearchQuery` — Pydantic-модель в `app/schemas/guest_menu.py` (а не dataclass в `menu.py`): #11 валидирует ею аргументы tool `search_menu` (`extra="forbid"`, `limit` 1…20, `max_price` — строка-деньги, float отвергается).

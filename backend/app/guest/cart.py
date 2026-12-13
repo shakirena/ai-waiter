@@ -7,7 +7,8 @@
 Мутация — одна транзакция (DEC-007, коммитит сервис):
 
 1. ``lock_open_visit`` — ``SELECT … FOR UPDATE`` строки визита со ``status = 'open'``; нет — ``VisitClosedError``;
-2. проверки лимитов ``CartLimits`` и запись (UPSERT по ``UNIQUE (tenant_id, visit_id, menu_item_id, comment)``);
+2. проверки лимитов ``ctx.cart_limits`` (``CartLimits`` из настроек заведения, DEC-018) и запись
+   (UPSERT по ``UNIQUE (tenant_id, visit_id, menu_item_id, comment)``);
 3. ``visits.touch_visit`` (автозакрытие #23);
 4. ``_load_cart`` — корзина в той же транзакции, затем ``COMMIT``.
 
@@ -19,38 +20,18 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Self
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.guest.context import GuestContext
+from app.guest.limits import CartLimits
 from app.schemas.guest_menu import GuestCartOut
-
-if TYPE_CHECKING:
-    from app.core.config import Settings
-
-
-@dataclass(frozen=True, slots=True)
-class CartLimits:
-    """Настраиваемые лимиты корзины (ADR-10.5). Абсолютные границы — ограничения БД
-    (``app.models.visit.QTY_MAX``, ``COMMENT_MAX``) и схемы запросов."""
-
-    max_qty: int
-    max_lines: int
-    comment_max: int
-
-    @classmethod
-    def from_settings(cls, settings: Settings) -> Self:
-        """``GUEST_CART_MAX_QTY``, ``GUEST_CART_MAX_LINES``, ``GUEST_CART_COMMENT_MAX``. ``Settings`` передаёт
-        вызывающий (HTTP-зависимость, функции ИИ #11): пакет ``app.guest`` настройки сам не читает."""
-        raise NotImplementedError
 
 
 def normalize_comment(raw: str) -> str:
     """Нормализация комментария — ключ слияния строк (ADR-10.5, AI-3): Unicode NFC; удаление управляющих
     символов (категория Cc) и символов форматирования (Cf, в том числе bidi); любые пробельные
-    последовательности — один пробел; ``strip``. Регистр не меняется (открытый вопрос 4 arch).
+    последовательности — один пробел; ``strip``. Регистр не меняется (решение владельца по вопросу 4 arch, DEC-018).
     Пустой результат — ``""``."""
     raise NotImplementedError
 
@@ -70,7 +51,6 @@ async def get_cart(session: AsyncSession, ctx: GuestContext) -> GuestCartOut:
 async def add_item(
     session: AsyncSession,
     ctx: GuestContext,
-    limits: CartLimits,
     *,
     menu_item_id: uuid.UUID,
     qty: int = 1,
@@ -78,8 +58,8 @@ async def add_item(
 ) -> GuestCartOut:
     """Добавление позиции (последовательность «Добавление в корзину» arch).
 
-    ``normalize_comment`` → длина ≤ ``limits.comment_max`` (``CartCommentTooLongError``) → ``qty ≤
-    limits.max_qty`` (``CartQtyLimitError``) → ``lock_open_visit`` → ``menu.resolve_orderable_item``
+    ``normalize_comment`` → длина ≤ ``ctx.cart_limits.comment_max`` (``CartCommentTooLongError``) → ``qty ≤
+    ctx.cart_limits.max_qty`` (``CartQtyLimitError``) → ``lock_open_visit`` → ``menu.resolve_orderable_item``
     (``MenuItemNotFoundError``, ``MenuItemUnavailableError``) → строки с тем же ключом нет и строк уже
     ``max_lines`` — ``CartLinesLimitError`` → ``INSERT … ON CONFLICT DO UPDATE SET qty = qty + excluded.qty,
     price_at_add, price_tier, updated_at WHERE qty + excluded.qty <= max_qty RETURNING id`` (пусто —
@@ -91,7 +71,6 @@ async def add_item(
 async def update_line(
     session: AsyncSession,
     ctx: GuestContext,
-    limits: CartLimits,
     line_id: uuid.UUID,
     *,
     qty: int | None = None,

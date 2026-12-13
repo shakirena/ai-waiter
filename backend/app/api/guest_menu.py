@@ -21,13 +21,11 @@ from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from app.api.deps import SessionDep, get_app_settings, get_rate_limiter
+from app.api.deps import SessionDep, get_rate_limiter
 from app.api.errors import ApiErrorBody, ErrorCode
 from app.api.guest import GuestRoute
 from app.api.guest_auth import CurrentGuest
-from app.core.config import Settings
 from app.core.ratelimit import RateLimiter
-from app.guest.cart import CartLimits
 from app.guest.errors import (
     CartCommentTooLongError,
     CartLineNotFoundError,
@@ -51,7 +49,6 @@ router = APIRouter(prefix="/api/guest/v1", tags=["guest"], route_class=GuestRout
 CART_RATE_SCOPE: Final = "guest_cart"
 CART_RATE_WINDOW: Final = timedelta(seconds=60)
 
-SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 
 # Доменное исключение → (HTTP-статус, код ошибки) (ADR-10.3, ADR-10.5; app/guest/errors.py).
@@ -80,24 +77,15 @@ _MUTATION_ERRORS: Final[dict[int | str, dict[str, object]]] = {
 }
 
 
-def get_cart_limits(settings: SettingsDep) -> CartLimits:
-    """``CartLimits.from_settings(settings)`` (ADR-10.5)."""
-    raise NotImplementedError
-
-
-CartLimitsDep = Annotated[CartLimits, Depends(get_cart_limits)]
-
-
 async def enforce_cart_rate_limit(
     request: Request,
     guest: CurrentGuest,
-    settings: SettingsDep,
     limiter: RateLimiterDep,
 ) -> None:
     """Лимит изменений корзины со стола (ADR-10.5): ``check_rate_limit(limiter, rate_key(CART_RATE_SCOPE,
-    "table", str(guest.tenant_id), str(guest.table_id)), limit=settings.guest_cart_rate_limit,
+    "table", str(guest.tenant_id), str(guest.table_id)), limit=guest.cart_limits.rate_limit_per_min,
     window=CART_RATE_WINDOW, ...)``. Проверяется после сессии (ключ — стол) и до валидации тела;
-    fail-open при ошибке лимитера."""
+    fail-open при ошибке лимитера. Лимит — из настроек заведения (DEC-018), 0 — без лимита."""
     raise NotImplementedError
 
 
@@ -158,9 +146,8 @@ async def add_cart_item(
     body: CartAddRequest,
     guest: CurrentGuest,
     session: SessionDep,
-    limits: CartLimitsDep,
 ) -> GuestCartOut:
-    """``cart.add_item(session, guest, limits, menu_item_id=body.menu_item_id, qty=body.qty,
+    """``cart.add_item(session, guest, menu_item_id=body.menu_item_id, qty=body.qty,
     comment=body.comment)``; ``GuestError`` → ``domain_error``. Ответ 200 и при новой строке, и при слиянии."""
     raise NotImplementedError
 
@@ -181,9 +168,8 @@ async def update_cart_item(
     body: CartUpdateRequest,
     guest: CurrentGuest,
     session: SessionDep,
-    limits: CartLimitsDep,
 ) -> GuestCartOut:
-    """``cart.update_line(session, guest, limits, line_id, qty=body.qty, comment=body.comment)``;
+    """``cart.update_line(session, guest, line_id, qty=body.qty, comment=body.comment)``;
     ``GuestError`` → ``domain_error``."""
     raise NotImplementedError
 

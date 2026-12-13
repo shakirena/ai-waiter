@@ -10,7 +10,8 @@
   - Stories (все kanban:ready-for-dev): #88 меню по тарифу (M), #89 карточка с аллергенами (S), #90 добавление со слиянием (M), #91 скрытая позиция (S), #92 количество (S), #93 комментарий (S), #94 удаление (S), #95 стоп-лист (S), #96 итог корзины (S), #97 лимиты (S), #98 rate-limit по столу (S, security), #99 чужие id → 404 (S, security), #100 search_menu для ИИ (M, ai), #101 клиент frontend (S, frontend).
   - Порядок: #88 → (#89, #90) → (#91, #92, #94, #96, #98, #100, #101) → (#93, #95, #97, #99).
   - Developer: подключить `guest_menu.router` в main.py; вход #9 перевести на `app/api/rate_limits.py`.
-  - Открытые вопросы к владельцу (по умолчанию — рекомендации arch): Q-1 лимиты в env vs настройки заведения; Q-2 живая синхронизация корзины; Q-3 GZipMiddleware; Q-4 регистр комментария; Q-5 `/media/*` → #28; Q-6 `visible_to_ai` в корзине; Q-8 строки стоп-листа в корзине.
+  - Решения владельца 2026-12-13 (DEC-018, DEC-019; https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7668417482): лимиты корзины — `tenants.settings["cart"]` (`CartSettings`, `GuestContext.cart_limits`), env `GUEST_CART_*` нет; GZipMiddleware в `create_app` — в #10 (#88); живое обновление корзины — критерий #13 через EventBus; `/media/*` — #28; Q-4, Q-6…Q-8 — по рекомендациям.
+  - Developer: `current_guest` заполняет `cart_limits` из уже загруженной строки tenants.
 
 ## In Development (WIP: 0/5)
 

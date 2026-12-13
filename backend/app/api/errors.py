@@ -25,6 +25,13 @@ class ErrorCode(StrEnum):
     GUEST_SESSION_INVALID = "guest_session_invalid"  # 401
     VISIT_CLOSED = "visit_closed"  # 401
     LANG_NOT_SUPPORTED = "lang_not_supported"  # 422
+    # меню и корзина гостя (#10, ADR-10.3, ADR-10.5)
+    MENU_ITEM_NOT_FOUND = "menu_item_not_found"  # 404
+    MENU_ITEM_UNAVAILABLE = "menu_item_unavailable"  # 409
+    CART_ITEM_NOT_FOUND = "cart_item_not_found"  # 404
+    CART_QTY_LIMIT = "cart_qty_limit"  # 422
+    CART_LINES_LIMIT = "cart_lines_limit"  # 422
+    CART_COMMENT_TOO_LONG = "cart_comment_too_long"  # 422
 
 
 class ApiErrorDetail(BaseModel):

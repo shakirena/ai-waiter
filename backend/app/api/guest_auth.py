@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import uuid
-from dataclasses import dataclass
 from typing import Annotated, Final
 
 from fastapi import Depends, HTTPException, Request, Response, status
@@ -24,6 +22,10 @@ from app.api.deps import SessionDep, get_app_settings
 from app.api.errors import ErrorCode, api_error
 from app.core.config import AppEnv, Settings
 from app.guest import entry as guest_entry
+
+# GuestContext объявлен в app.guest.context (ADR-10.1: сервисы и функции ИИ — без HTTP-слоя);
+# реэкспорт сохраняет импорт ``from app.api.guest_auth import GuestContext`` (#9).
+from app.guest.context import GuestContext
 from app.guest.entry import GuestVisitView
 from app.guest.errors import GuestSessionInvalidError, VisitClosedError
 from app.guest.session import GuestSessionCodec
@@ -38,19 +40,6 @@ GUEST_COOKIE_SAMESITE: Final = "strict"
 UNKNOWN_CLIENT_IP: Final = "unknown"
 IPV6_RATE_PREFIX: Final = 64
 NO_STORE: Final = {"Cache-Control": "no-store"}
-
-
-@dataclass(frozen=True, slots=True)
-class GuestContext:
-    """Гость текущего запроса (arch «Зависимость current_guest»)."""
-
-    tenant_id: uuid.UUID
-    table_id: uuid.UUID
-    visit_id: uuid.UUID
-    lang: Lang
-    price_tier: str  # тариф стола — цены меню #10
-    languages: tuple[Lang, ...]
-    currency: str
 
 
 def get_guest_session_codec(request: Request) -> GuestSessionCodec:

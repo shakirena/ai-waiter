@@ -1,7 +1,12 @@
 import type {
   ApiErrorCode,
+  CartAddBody,
+  CartUpdateBody,
+  GuestCart,
+  GuestDish,
   GuestEntryResponse,
   GuestLang,
+  GuestMenuResponse,
   GuestSessionResponse,
   HealthResponse,
 } from "./types";
@@ -31,6 +36,12 @@ const KNOWN_ERROR_CODES: Record<ApiErrorCode, true> = {
   guest_session_invalid: true,
   visit_closed: true,
   lang_not_supported: true,
+  menu_item_not_found: true,
+  menu_item_unavailable: true,
+  cart_item_not_found: true,
+  cart_qty_limit: true,
+  cart_lines_limit: true,
+  cart_comment_too_long: true,
 };
 
 function isApiErrorCode(value: unknown): value is ApiErrorCode {
@@ -57,7 +68,9 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-async function requestJson<T>(method: "GET" | "POST" | "PUT", path: string, options: RequestOptions = {}): Promise<T> {
+type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+async function requestJson<T>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
   const { body, signal } = options;
   const init: RequestInit = { method, headers: { Accept: "application/json" }, signal };
   if (body !== undefined) {
@@ -101,4 +114,54 @@ export function getGuestSession(signal?: AbortSignal): Promise<GuestSessionRespo
 /** Смена языка устройства: `PUT /api/guest/v1/session/lang` с телом `{lang}` (ADR-9.4). */
 export function setGuestLang(lang: GuestLang, signal?: AbortSignal): Promise<GuestSessionResponse> {
   return requestJson<GuestSessionResponse>("PUT", "/api/guest/v1/session/lang", { body: { lang }, signal });
+}
+
+// --- Меню и корзина гостя /api/guest/v1 (#10). Мутации корзины возвращают всю корзину;
+// 401 visit_closed — визит закрыт, тихий повторный вход не делается (#9).
+
+/** Меню по категориям с ценами по тарифу стола: `GET /api/guest/v1/menu`. */
+export function getMenu(signal?: AbortSignal): Promise<GuestMenuResponse> {
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Карточка позиции: `GET /api/guest/v1/menu/items/{itemId}` (404 menu_item_not_found). */
+export function getDish(itemId: string, signal?: AbortSignal): Promise<GuestDish> {
+  void itemId;
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Корзина визита: `GET /api/guest/v1/cart`. */
+export function getCart(signal?: AbortSignal): Promise<GuestCart> {
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Добавить позицию: `POST /api/guest/v1/cart/items` (409 menu_item_unavailable, 422 cart_*). */
+export function addCartItem(body: CartAddBody, signal?: AbortSignal): Promise<GuestCart> {
+  void body;
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Изменить строку: `PATCH /api/guest/v1/cart/items/{lineId}` (404 cart_item_not_found). */
+export function updateCartLine(lineId: string, body: CartUpdateBody, signal?: AbortSignal): Promise<GuestCart> {
+  void lineId;
+  void body;
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Удалить строку: `DELETE /api/guest/v1/cart/items/{lineId}` (повторное удаление — 200). */
+export function removeCartLine(lineId: string, signal?: AbortSignal): Promise<GuestCart> {
+  void lineId;
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Очистить корзину: `DELETE /api/guest/v1/cart`. */
+export function clearCart(signal?: AbortSignal): Promise<GuestCart> {
+  void signal;
+  throw new Error("not implemented");
 }

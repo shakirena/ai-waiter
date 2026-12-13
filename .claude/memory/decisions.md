@@ -124,3 +124,10 @@
 **Reason:** docs/arch/feature-9-guest-qr-entry.md ADR-9.2, ADR-9.4; ТЗ NFR-4, NFR-5; CLAUDE.md «Мультиарендность».
 **Applies to:** #9 (#75, #80–#83), #10, #11, #12, #13, #23, #26, #27.
 **Revisit when:** понадобится отзыв отдельного устройства, учёт устройств за столом или ротация секрета без разлогинивания.
+
+## DEC-017: Операции гостя — сервисы `app/guest/*` с `GuestContext`; корзина и заказ сериализуются блокировкой строки визита
+
+**Decision:** Меню и корзина гостя — функции `app/guest/menu.py`, `app/guest/cart.py` с аргументами `AsyncSession` + `GuestContext` (`app/guest/context.py`), без FastAPI; возвращают схемы `app/schemas/guest_menu.py`. HTTP-роутер и функции ИИ #11 вызывают одни и те же функции (AI-1), отдельных «AI-версий» запросов нет; `for_ai=True` дополнительно скрывает `visible_to_ai = false`. Доменные ошибки — `app/guest/errors.py`, HTTP-коды назначает роутер (`DOMAIN_ERRORS`), ИИ — `tool_result` с `is_error`. Любая мутация корзины и оформление заказа #12 начинают транзакцию с `lock_open_visit` (`SELECT … FROM visits … status='open' FOR UPDATE`), без блокировок в Redis; закрытие визита ждёт текущую мутацию. Лимиты корзины — `CartLimits` (сейчас из `GUEST_CART_*`).
+**Reason:** docs/arch/feature-10-guest-menu-cart.md ADR-10.1, ADR-10.4, ADR-10.5; ТЗ AI-1, NFR-4; CLAUDE.md «Два режима запуска».
+**Applies to:** #10, #11 (tools `get_menu`, `search_menu`, `get_dish`, `cart_*`), #12 (заказ), #13 (экран), #21/#23 (закрытие визита).
+**Revisit when:** понадобится оптимистичная версия корзины для живой синхронизации экранов или лимиты переедут в настройки заведения.

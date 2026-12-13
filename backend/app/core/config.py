@@ -97,6 +97,13 @@ class Settings(BaseSettings):
     guest_cookie_secure: bool | None = None  # None → true при APP_ENV=prod
     guest_entry_rate_limit: int = Field(default=30, ge=0)  # входов в минуту с одного IP; 0 — выкл.
 
+    # --- гость: корзина визита (#10, ADR-10.5). Верхние границы — ограничения БД
+    # (app.models.visit.QTY_MAX, COMMENT_MAX); лимиты передаются сервису как app.guest.cart.CartLimits.
+    guest_cart_max_qty: int = Field(default=20, ge=1, le=99)  # максимум количества одной строки
+    guest_cart_max_lines: int = Field(default=30, ge=1, le=100)  # максимум строк в корзине визита
+    guest_cart_comment_max: int = Field(default=200, ge=0, le=200)  # символов после нормализации; 0 — запрещены
+    guest_cart_rate_limit: int = Field(default=60, ge=0)  # изменений корзины в минуту со стола; 0 — выкл.
+
     @field_validator("database_url")
     @classmethod
     def _check_database_url(cls, value: SecretStr) -> SecretStr:

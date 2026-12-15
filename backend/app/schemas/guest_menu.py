@@ -191,11 +191,15 @@ class CartUpdateRequest(BaseModel):
 
 
 __all__ = [
+    "SEARCH_FILTER_ITEMS_MAX",
     "SEARCH_LIMIT_MAX",
     "SEARCH_QUERY_MAX",
+    "WEIGHT_AMOUNT_PATTERN",
     "AllergenOut",
     "CartAddRequest",
+    "CartComment",
     "CartLineStatus",
+    "CartQty",
     "CartUpdateRequest",
     "GuestCartLineOut",
     "GuestCartOut",

@@ -8,17 +8,24 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from pydantic import ValidationError
 
 from app.schemas.tenant_settings import (
     CART_COMMENT_MAX_DEFAULT,
     CART_MAX_LINES_DEFAULT,
     CART_MAX_QTY_DEFAULT,
     CART_RATE_LIMIT_DEFAULT,
+    CART_SETTINGS_KEY,
+    CartSettings,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +50,46 @@ def cart_limits_from_tenant_settings(raw: Mapping[str, Any] | None, *, tenant_id
     - ``settings["cart"]`` не объект — все значения по умолчанию, WARNING с ``tenant_id``.
 
     Функция не бросает исключений: ошибка настройки не должна закрывать гостю меню и корзину."""
-    raise NotImplementedError
+    section = raw.get(CART_SETTINGS_KEY) if isinstance(raw, Mapping) else None
+    if section is None:
+        if isinstance(raw, Mapping) and CART_SETTINGS_KEY in raw:
+            _warn_not_object(tenant_id)
+        return DEFAULT_CART_LIMITS
+    if not isinstance(section, Mapping):
+        _warn_not_object(tenant_id)
+        return DEFAULT_CART_LIMITS
+    valid: dict[str, Any] = {}
+    invalid: list[str] = []
+    for key in CartSettings.model_fields:
+        if key not in section:
+            continue
+        try:
+            CartSettings.model_validate({key: section[key]})
+        except ValidationError:  # текст ошибки содержит значение — в лог не пишется
+            invalid.append(key)
+        else:
+            valid[key] = section[key]
+    settings = CartSettings.model_validate(valid)
+    if invalid:
+        logger.warning(
+            "Невалидные лимиты корзины в настройках заведения, применены значения по умолчанию: %s",
+            ", ".join(invalid),
+            extra={"tenant_id": str(tenant_id), "keys": invalid},
+        )
+    return CartLimits(
+        max_qty=settings.max_qty,
+        max_lines=settings.max_lines,
+        comment_max=settings.comment_max,
+        rate_limit_per_min=settings.rate_limit_per_min,
+    )
+
+
+def _warn_not_object(tenant_id: uuid.UUID) -> None:
+    logger.warning(
+        "Раздел настроек заведения %r не объект, лимиты корзины по умолчанию",
+        CART_SETTINGS_KEY,
+        extra={"tenant_id": str(tenant_id)},
+    )
 
 
 __all__ = ["DEFAULT_CART_LIMITS", "CartLimits", "cart_limits_from_tenant_settings"]

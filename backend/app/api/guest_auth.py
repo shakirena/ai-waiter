@@ -28,6 +28,7 @@ from app.guest import entry as guest_entry
 from app.guest.context import GuestContext
 from app.guest.entry import GuestVisitView
 from app.guest.errors import GuestSessionInvalidError, VisitClosedError
+from app.guest.limits import cart_limits_from_tenant_settings
 from app.guest.session import GuestSessionCodec
 from app.models.enums import Lang
 
@@ -87,6 +88,7 @@ CurrentGuestView = Annotated[GuestVisitView, Depends(current_guest_view)]
 async def current_guest(view: CurrentGuestView) -> GuestContext:
     """``GuestContext`` из проверенной сессии: ``price_tier`` — ``view.table.price_tier``,
     ``languages`` — ``tuple(Lang(x) for x in view.tenant.languages)``, ``lang`` — ``view.lang``.
+    ``cart_limits`` — из ``view.tenant.settings`` (уже загруженная строка ``tenants``, ADR-10.5, DEC-018).
     FastAPI кэширует ``current_guest_view`` в пределах запроса: запрос в БД один."""
     return GuestContext(
         tenant_id=view.tenant.id,
@@ -96,6 +98,7 @@ async def current_guest(view: CurrentGuestView) -> GuestContext:
         price_tier=view.table.price_tier,
         languages=tuple(Lang(value) for value in view.tenant.languages),
         currency=view.tenant.currency,
+        cart_limits=cart_limits_from_tenant_settings(view.tenant.settings, tenant_id=view.tenant.id),
     )
 
 

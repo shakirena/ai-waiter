@@ -15,17 +15,20 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import timedelta
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import SessionDep, get_rate_limiter
-from app.api.errors import ApiErrorBody, ErrorCode
-from app.api.guest import GuestRoute
+from app.api.errors import ApiErrorBody, ErrorCode, api_error
+from app.api.guest import NO_STORE_HEADERS, GuestRoute
 from app.api.guest_auth import CurrentGuest
-from app.core.ratelimit import RateLimiter
+from app.api.rate_limits import check_rate_limit
+from app.core.ratelimit import RateLimiter, rate_key
+from app.guest import cart, menu
 from app.guest.errors import (
     CartCommentTooLongError,
     CartLineNotFoundError,
@@ -43,6 +46,8 @@ from app.schemas.guest_menu import (
     GuestDishOut,
     GuestMenuResponse,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/guest/v1", tags=["guest"], route_class=GuestRoute)
 
@@ -77,22 +82,29 @@ _MUTATION_ERRORS: Final[dict[int | str, dict[str, object]]] = {
 }
 
 
-async def enforce_cart_rate_limit(
-    request: Request,
-    guest: CurrentGuest,
-    limiter: RateLimiterDep,
-) -> None:
+async def enforce_cart_rate_limit(guest: CurrentGuest, limiter: RateLimiterDep) -> None:
     """Лимит изменений корзины со стола (ADR-10.5): ``check_rate_limit(limiter, rate_key(CART_RATE_SCOPE,
     "table", str(guest.tenant_id), str(guest.table_id)), limit=guest.cart_limits.rate_limit_per_min,
     window=CART_RATE_WINDOW, ...)``. Проверяется после сессии (ключ — стол) и до валидации тела;
     fail-open при ошибке лимитера. Лимит — из настроек заведения (DEC-018), 0 — без лимита."""
-    raise NotImplementedError
+    await check_rate_limit(
+        limiter,
+        rate_key(CART_RATE_SCOPE, "table", str(guest.tenant_id), str(guest.table_id)),
+        limit=guest.cart_limits.rate_limit_per_min,
+        window=CART_RATE_WINDOW,
+        log_message="Лимит изменений корзины гостя не проверен, изменение без лимита",
+    )
 
 
 def domain_error(exc: GuestError) -> HTTPException:
     """``api_error(*DOMAIN_ERRORS[type(exc)], NO_STORE_HEADERS)``; INFO с кодом (без комментария гостя).
     Исключение вне таблицы — ошибка программиста, пробрасывается (500)."""
-    raise NotImplementedError
+    mapped = DOMAIN_ERRORS.get(type(exc))
+    if mapped is None:
+        raise exc
+    status_code, code = mapped
+    logger.info("Операция гостя отклонена", extra={"code": code.value})
+    return api_error(status_code, code, NO_STORE_HEADERS)
 
 
 @router.get(
@@ -103,7 +115,7 @@ def domain_error(exc: GuestError) -> HTTPException:
 )
 async def read_menu(guest: CurrentGuest, session: SessionDep) -> GuestMenuResponse:
     """``menu.list_menu(session, guest)``. Визит не продлевается."""
-    raise NotImplementedError
+    return await menu.list_menu(session, guest)
 
 
 @router.get(
@@ -117,7 +129,10 @@ async def read_menu(guest: CurrentGuest, session: SessionDep) -> GuestMenuRespon
 )
 async def read_dish(item_id: uuid.UUID, guest: CurrentGuest, session: SessionDep) -> GuestDishOut:
     """``menu.get_dish(session, guest, item_id)``; ``MenuItemNotFoundError`` → 404 ``menu_item_not_found``."""
-    raise NotImplementedError
+    try:
+        return await menu.get_dish(session, guest, item_id)
+    except GuestError as exc:
+        raise domain_error(exc) from None
 
 
 @router.get(
@@ -128,7 +143,7 @@ async def read_dish(item_id: uuid.UUID, guest: CurrentGuest, session: SessionDep
 )
 async def read_cart(guest: CurrentGuest, session: SessionDep) -> GuestCartOut:
     """``cart.get_cart(session, guest)``. Визит не продлевается."""
-    raise NotImplementedError
+    return await cart.get_cart(session, guest)
 
 
 @router.post(
@@ -149,7 +164,10 @@ async def add_cart_item(
 ) -> GuestCartOut:
     """``cart.add_item(session, guest, menu_item_id=body.menu_item_id, qty=body.qty,
     comment=body.comment)``; ``GuestError`` → ``domain_error``. Ответ 200 и при новой строке, и при слиянии."""
-    raise NotImplementedError
+    try:
+        return await cart.add_item(session, guest, menu_item_id=body.menu_item_id, qty=body.qty, comment=body.comment)
+    except GuestError as exc:
+        raise domain_error(exc) from None
 
 
 @router.patch(
@@ -171,7 +189,10 @@ async def update_cart_item(
 ) -> GuestCartOut:
     """``cart.update_line(session, guest, line_id, qty=body.qty, comment=body.comment)``;
     ``GuestError`` → ``domain_error``."""
-    raise NotImplementedError
+    try:
+        return await cart.update_line(session, guest, line_id, qty=body.qty, comment=body.comment)
+    except GuestError as exc:
+        raise domain_error(exc) from None
 
 
 @router.delete(
@@ -183,7 +204,10 @@ async def update_cart_item(
 )
 async def delete_cart_item(line_id: uuid.UUID, guest: CurrentGuest, session: SessionDep) -> GuestCartOut:
     """``cart.remove_line(session, guest, line_id)``; ``VisitClosedError`` → 401 ``visit_closed``."""
-    raise NotImplementedError
+    try:
+        return await cart.remove_line(session, guest, line_id)
+    except GuestError as exc:
+        raise domain_error(exc) from None
 
 
 @router.delete(
@@ -195,4 +219,7 @@ async def delete_cart_item(line_id: uuid.UUID, guest: CurrentGuest, session: Ses
 )
 async def clear_cart(guest: CurrentGuest, session: SessionDep) -> GuestCartOut:
     """``cart.clear_cart(session, guest)``; ``VisitClosedError`` → 401 ``visit_closed``."""
-    raise NotImplementedError
+    try:
+        return await cart.clear_cart(session, guest)
+    except GuestError as exc:
+        raise domain_error(exc) from None

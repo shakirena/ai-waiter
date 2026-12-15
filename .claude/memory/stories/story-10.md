@@ -34,3 +34,23 @@
 **ADR:** 10.1 — сервисы `app/guest/menu.py`, `app/guest/cart.py` с `GuestContext` (перенесён в `app/guest/context.py`, реэкспорт в `app/api/guest_auth.py`) — одни функции для HTTP и ИИ #11 (DEC-017); 10.2 — цена `COALESCE(тариф стола, default)` в запросе, итог корзины по текущему меню, `price_changed`; 10.3 — скрытое → 404, стоп-лист виден с `is_available:false`, добавление → 409, рост qty строки скрытой/стоп-листа → 409; 10.4 — `SELECT … FOR UPDATE` строки открытого визита + UPSERT по `UNIQUE (tenant_id, visit_id, menu_item_id, comment)`; 10.5 — лимиты из `tenants.settings["cart"]` (`CartSettings`, `GuestContext.cart_limits`, DEC-018), rate-limit мутаций по столу через `RateLimiter`, fail-open; 10.6 — `GET /menu` краткими карточками, описание/аллергены в `GET /menu/items/{id}`.
 **Миграции нет.** API: `/api/guest/v1/menu`, `/menu/items/{id}`, `/cart`, `/cart/items`, `/cart/items/{line_id}` (GuestRoute, no-store).
 **Стабы:** app/guest/{context,menu,cart,errors}.py, app/schemas/guest_menu.py (схемы полностью), app/api/{guest_menu,rate_limits,errors}.py, core/config.py, .env.example, tests/test_import_boundaries.py, frontend/src/api/{types,client}.ts. Роутер в main.py не подключён — задача developer; вход #9 перевести на `rate_limits.check_rate_limit`. `current_guest` заполняет `cart_limits`; GZipMiddleware в `create_app` — в #10 (#88, DEC-018). Стабы лимитов: app/guest/limits.py, app/schemas/tenant_settings.py. Живое обновление корзины — #13 через EventBus (DEC-019).
+
+---
+
+## 💻 Реализация (developer)
+
+**Branch:** feature/10-guest-menu-cart (коммиты 45a7b4e, e7a7172, 96854ae, f85afcd). Миграции нет, переменных окружения нет.
+**Новые файлы:**
+- backend/tests/test_guest_cart_limits.py, test_guest_cart_comment.py, test_guest_menu_helpers.py, test_guest_menu_api.py
+- backend/tests/db/guest_menu_data.py (построители меню и `guest_ctx`), db/test_guest_menu.py, db/test_guest_cart.py
+
+**Изменённые файлы (реализация стабов):**
+- backend/app/guest/{limits,menu,cart}.py — разбор `tenants.settings["cart"]`; меню (один SELECT, `COALESCE(тариф, default)`, `for_ai`, поиск ILIKE с экранированием); корзина (`lock_open_visit` FOR UPDATE, UPSERT со слиянием, слияние по комментарию, статусы строк); общая транзакция мутации `_mutate` (lock → изменение → `touch_visit` → `_load_cart` → COMMIT, ошибка → ROLLBACK)
+- backend/app/api/{guest_menu,rate_limits,guest,guest_auth}.py — 7 маршрутов, `domain_error`, rate-limit по столу; вход #9 через `check_rate_limit` (`_exception_chain_names` в guest.py — алиас для тестов #9); `current_guest` заполняет `cart_limits`
+- backend/app/main.py — `include_router(guest_menu.router)`, `GZipMiddleware(minimum_size=1024)`
+- backend/app/schemas/guest_menu.py (`__all__`), frontend/src/api/{client,types,client.test}.ts
+
+**Решения реализации:** `qty` > `max_qty` в PATCH отклоняется всегда (в т. ч. уменьшение строки сверх сниженного лимита — E-30, вопрос в отчёте); правка без роста `qty` скрытой позиции не трогает `price_at_add`; `has_description` и `localized_text` считают строку из пробелов отсутствующей; позиция без цены — WARNING в `list_menu`/`get_dish`/`resolve_orderable_item`, в `search_menu` отсекается в SQL (из-за `limit`).
+**Тесты db** требуют `TEST_DATABASE_URL` (в worktree нет `.env` — передавать переменной окружения).
+
+**Build:** ruff OK · pytest 2214 passed, 3 skipped (Redis) · frontend lint/typecheck OK, vitest 156 passed, build OK

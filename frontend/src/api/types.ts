@@ -1,4 +1,5 @@
-// Типы ответов API. Соответствуют Pydantic-схемам backend/app/api/health.py.
+// Типы ответов API. Соответствуют Pydantic-схемам backend: app/api/health.py (health),
+// app/schemas/guest.py (вход гостя, #9), app/schemas/guest_menu.py (меню и корзина, #10).
 // Соглашения API: деньги — строка "12.50", время — ISO 8601 с зоной.
 
 export type AppMode = "single" | "scaled";
@@ -46,7 +47,10 @@ export interface GuestSessionResponse {
   lang: GuestLang;
 }
 
-export interface GuestEntryResponse extends Omit<GuestSessionResponse, "visit"> {
+export interface GuestEntryResponse extends Omit<
+  GuestSessionResponse,
+  "visit"
+> {
   visit: GuestVisit & { is_new: boolean };
 }
 
@@ -152,4 +156,5 @@ export interface CartAddBody {
 }
 
 // Хотя бы одно поле; qty — новое количество (не дельта).
-export type CartUpdateBody = { qty: number; comment?: string } | { qty?: number; comment: string };
+export type CartUpdateBody =
+  { qty: number; comment?: string } | { qty?: number; comment: string };

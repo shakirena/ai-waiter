@@ -54,3 +54,12 @@
 **Тесты db** требуют `TEST_DATABASE_URL` (в worktree нет `.env` — передавать переменной окружения).
 
 **Build:** ruff OK · pytest 2214 passed, 3 skipped (Redis) · frontend lint/typecheck OK, vitest 156 passed, build OK
+
+## 🔒 Security Review (2026-12-16)
+
+- **Verdict:** PASS (`security:passed` на #10, #88–#101); комментарий https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7760583137
+- **Scope:** `git diff main...aac9e6b` — app/guest/{limits,menu,cart,context,errors}.py, app/api/{guest_menu,rate_limits,guest,guest_auth,errors}.py, app/main.py, app/schemas/{guest_menu,tenant_settings}.py, frontend/src/api/{client,types}.ts
+- **Findings:** CRITICAL 0, HIGH 0, MEDIUM 0, LOW 2, INFO 3
+- LOW: глобальный GZip — латентный BREACH для будущих ручек с секретами в теле (/staff, /integration); чтения меню/корзины без лимита (отложено в #26).
+- INFO: лимит корзины на стол (по дизайну); элементы tags_all/exclude_allergens без max_length (учесть в #11); изменился текст INFO-лога отказа входа.
+- Заметки: изоляция tenant/visit через `_visit_lines` и составные ключи; мутации под `FOR UPDATE` визита; ILIKE экранирован; аллергены только при `allergens_verified`; cookie SameSite=Strict.

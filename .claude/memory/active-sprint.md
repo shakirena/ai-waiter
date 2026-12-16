@@ -6,20 +6,22 @@
 
 ## Ready for Dev
 
-- Feature #10 (API меню и корзины для гостя; backend, frontend, priority:high, size:l) — G1 PASS 2026-11-24, G2 PASS 2026-12-13 (https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7667805304). Ветка feature/10-guest-menu-cart, коммит b5121e9 (spec, arch, стабы). Spec: docs/specs/feature-10-guest-menu-cart.md; arch: docs/arch/feature-10-guest-menu-cart.md (ADR-10.1…10.6, миграции нет); DEC-017.
-  - Stories (все kanban:ready-for-dev): #88 меню по тарифу (M), #89 карточка с аллергенами (S), #90 добавление со слиянием (M), #91 скрытая позиция (S), #92 количество (S), #93 комментарий (S), #94 удаление (S), #95 стоп-лист (S), #96 итог корзины (S), #97 лимиты (S), #98 rate-limit по столу (S, security), #99 чужие id → 404 (S, security), #100 search_menu для ИИ (M, ai), #101 клиент frontend (S, frontend).
-  - Порядок: #88 → (#89, #90) → (#91, #92, #94, #96, #98, #100, #101) → (#93, #95, #97, #99).
-  - Developer: подключить `guest_menu.router` в main.py; вход #9 перевести на `app/api/rate_limits.py`.
-  - Решения владельца 2026-12-13 (DEC-018, DEC-019; https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7668417482): лимиты корзины — `tenants.settings["cart"]` (`CartSettings`, `GuestContext.cart_limits`), env `GUEST_CART_*` нет; GZipMiddleware в `create_app` — в #10 (#88); живое обновление корзины — критерий #13 через EventBus; `/media/*` — #28; Q-4, Q-6…Q-8 — по рекомендациям.
-  - Developer: `current_guest` заполняет `cart_limits` из уже загруженной строки tenants.
+*(пусто)*
 
 ## In Development (WIP: 0/5)
 
 *(пусто)*
 
-## In Testing (WIP: 0/5)
+## In Testing (WIP: 1/5)
 
-*(пусто)*
+- Feature #10 (API меню и корзины для гостя; backend, frontend, priority:high, size:l) и stories #88–#101 — kanban:testing, security:passed. G1 PASS 2026-11-24, G2 PASS 2026-12-13, G4 PASS 2026-12-16 (https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7760909619), security review PASS 2026-12-16 (https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7760583137). Ветка feature/10-guest-menu-cart, PR #102; коммиты: b5121e9 (анализ, стабы), 45a7b4e (лимиты из `tenants.settings["cart"]`, общий rate-limit HTTP), e7a7172 (сервисы меню и корзины), 96854ae (API `/api/guest/v1`, GZip в `create_app`), f85afcd (клиент frontend), aac9e6b (story memory); doc-sync после G4 — 2026-12-16. Developer: https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7745624736.
+  - Spec: docs/specs/feature-10-guest-menu-cart.md; arch: docs/arch/feature-10-guest-menu-cart.md (ADR-10.1…10.6, раздел «Реализация (после G4, 2026-12-16)»); трассировка — docs/traceability.md (раздел #10). Миграций и переменных окружения нет.
+  - Код: backend/app/guest/{context,limits,menu,cart,errors}.py, app/schemas/{guest_menu,tenant_settings}.py, app/api/{guest_menu,rate_limits,guest,guest_auth,errors}.py, app/main.py; frontend/src/api/{types,client}.ts. Тесты: backend/tests/test_guest_menu_api.py, test_guest_menu_helpers.py, test_guest_cart_limits.py, test_guest_cart_comment.py, test_import_boundaries.py, tests/db/{guest_menu_data,test_guest_menu,test_guest_cart}.py; frontend/src/api/client.test.ts.
+  - Прогон G4: backend 2214 passed, 3 skipped (Redis); frontend lint/typecheck/build OK, vitest 156 passed.
+  - Отступления от arch: общий INFO-текст при 429 входа #9 («Запрос отклонён лимитом частоты»); строки из пробелов — отсутствие текста; WARNING для позиций без цены, кроме `search_menu` (отсечение в SQL); правка скрытой позиции без роста qty не меняет `price_at_add`; `DELETE` несуществующей строки обновляет `last_activity_at`.
+  - Security LOW: глобальный GZip — латентный BREACH для будущих ручек с секретами в теле (/staff, /integration); чтение меню/корзины без лимита (#26). INFO: лимит корзины на стол (по дизайну); `tags_all`/`exclude_allergens` без `max_length` (учесть в #11); изменился текст INFO-лога отказа входа.
+  - Открытые вопросы владельцу: E-30 — `PATCH qty` > `max_qty` сейчас всегда 422 (в т. ч. уменьшение строки сверх сниженного лимита; spec говорит только о росте); переполнение `line_total`/`total` > 99 999 999.99 → 500; правило про GZip и секреты в теле ответов.
+  - Для G5: TC docs/test-cases/feature-10-guest-menu-cart.md (14 AC, E-1…E-30); db-тесты требуют `TEST_DATABASE_URL`.
 
 ## Ready to Deploy (#9)
 

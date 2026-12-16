@@ -10,7 +10,7 @@
 недоступной БД. Гость — только из ``CurrentGuest``: ``tenant_id``, стол, тариф и визит из клиента не
 принимаются. 401 отдаёт только ``current_guest`` (коды #9); доменные ошибки — 404/409/422, никогда 401,
 кроме ``visit_closed`` при закрытии визита между проверкой сессии и блокировкой (arch «Влияние на тихий
-повторный вход»). Роутер подключает ``create_app`` (``app.include_router(guest_menu.router)``) — developer.
+повторный вход»). Роутер подключён в ``create_app`` (``app.include_router(guest_menu.router)``).
 """
 
 from __future__ import annotations

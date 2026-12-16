@@ -1,4 +1,5 @@
-"""Доменные исключения гостя (#9). HTTP-коды и тело ошибки назначает ``app/api/guest.py`` (ADR-9.6).
+"""Доменные исключения гостя (#9, #10). HTTP-коды и тело ошибки назначают ``app/api/guest.py`` (ADR-9.6)
+и ``app/api/guest_menu.py`` (ADR-10.1); функции ИИ #11 переводят их в ``tool_result`` с ``is_error``.
 
 В текстах исключений нет токена, cookie, названий заведения и стола: они не должны попасть в лог
 или ответ. Соответствие исключение → ответ API:
@@ -12,6 +13,12 @@
 | ``VisitClosedError`` | 401 ``visit_closed`` |
 | ``LangNotSupportedError`` | 422 ``lang_not_supported`` |
 | ``TableNotFoundError`` | — (вызывающий #27 решает сам; гостевой API её не получает) |
+| ``MenuItemNotFoundError`` | 404 ``menu_item_not_found`` (#10, ADR-10.3) |
+| ``MenuItemUnavailableError`` | 409 ``menu_item_unavailable`` |
+| ``CartLineNotFoundError`` | 404 ``cart_item_not_found`` |
+| ``CartQtyLimitError`` | 422 ``cart_qty_limit`` |
+| ``CartLinesLimitError`` | 422 ``cart_lines_limit`` |
+| ``CartCommentTooLongError`` | 422 ``cart_comment_too_long`` |
 """
 
 from __future__ import annotations
@@ -49,3 +56,32 @@ class VisitClosedError(GuestError):
 
 class LangNotSupportedError(GuestError):
     """Язык допустим (``Lang``), но не входит в ``tenants.languages`` (ADR-9.4)."""
+
+
+# ---------------------------------------------------------------- меню и корзина (#10)
+
+
+class MenuItemNotFoundError(GuestError):
+    """Позиции нет у гостя: не существует, другого заведения, скрыта (``is_hidden`` позиции или
+    категории), без цены ни по тарифу стола, ни по ``default``; при ``for_ai`` — ещё и
+    ``visible_to_ai = false``. Причины снаружи неразличимы (ADR-10.3, NFR-4)."""
+
+
+class MenuItemUnavailableError(GuestError):
+    """Позиция в стоп-листе (``is_available = false``): добавить или увеличить количество нельзя (ADR-10.3)."""
+
+
+class CartLineNotFoundError(GuestError):
+    """Строки корзины нет в визите гостя (удалена, слита, чужой визит или заведение) (ADR-10.3)."""
+
+
+class CartQtyLimitError(GuestError):
+    """Количество строки после операции больше ``CartLimits.max_qty`` (ADR-10.4, ADR-10.5)."""
+
+
+class CartLinesLimitError(GuestError):
+    """Новая строка превысила бы ``CartLimits.max_lines`` строк в корзине визита (ADR-10.5)."""
+
+
+class CartCommentTooLongError(GuestError):
+    """Комментарий после нормализации длиннее ``CartLimits.comment_max`` (ADR-10.5)."""

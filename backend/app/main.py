@@ -13,9 +13,10 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app import __version__
-from app.api import guest, health
+from app.api import guest, guest_menu, health
 from app.api.demo_data import DemoDataMonitor
 from app.core.config import AppEnv, Settings, get_settings
 from app.core.container import build_container, start_container, stop_container
@@ -26,6 +27,9 @@ from app.web.spa import mount_spa
 
 logger = logging.getLogger(__name__)
 
+# Ответы меньше этого размера (байт) не сжимаются: выигрыша нет (ADR-10.6).
+GZIP_MINIMUM_SIZE = 1024
+
 
 def create_app(settings: Settings | None = None, *, registry: TaskRegistry | None = None) -> FastAPI:
     """Собрать приложение.
@@ -35,7 +39,9 @@ def create_app(settings: Settings | None = None, *, registry: TaskRegistry | Non
        ``openapi_url`` = None, если ``not settings.is_docs_enabled``.
     3. ``app.state.demo_data_monitor = DemoDataMonitor(READINESS_CHECK_TIMEOUT)`` (#71, ADR-60.2);
        ``app.state.guest_session_codec`` — кодек cookie гостя (#9, ADR-9.2; от режима не зависит).
-    4. Роутеры: ``health.router``, ``guest.router`` (``/api/guest/v1``, #9); далее ``/integration/v1``.
+    4. ``GZipMiddleware(minimum_size=GZIP_MINIMUM_SIZE)`` (#10, ADR-10.6: меню на слабой сети, NFR-2).
+       Роутеры: ``health.router``, ``guest.router`` (``/api/guest/v1``, #9), ``guest_menu.router``
+       (меню и корзина гостя, #10); далее ``/integration/v1``.
     5. Если ``settings.serve_frontend`` — ``mount_spa(app, settings.frontend_dist_path)`` ПОСЛЕДНИМ.
     6. ``registry`` по умолчанию — ``app.tasks.registry``.
     """
@@ -66,8 +72,11 @@ def create_app(settings: Settings | None = None, *, registry: TaskRegistry | Non
         ttl_hours=settings.guest_session_ttl_hours,
     )
 
+    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE)
+
     app.include_router(health.router)
     app.include_router(guest.router)
+    app.include_router(guest_menu.router)
 
     if settings.serve_frontend:
         mount_spa(app, settings.frontend_dist_path)

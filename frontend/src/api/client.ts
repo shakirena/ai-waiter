@@ -1,7 +1,12 @@
 import type {
   ApiErrorCode,
+  CartAddBody,
+  CartUpdateBody,
+  GuestCart,
+  GuestDish,
   GuestEntryResponse,
   GuestLang,
+  GuestMenuResponse,
   GuestSessionResponse,
   HealthResponse,
 } from "./types";
@@ -31,6 +36,12 @@ const KNOWN_ERROR_CODES: Record<ApiErrorCode, true> = {
   guest_session_invalid: true,
   visit_closed: true,
   lang_not_supported: true,
+  menu_item_not_found: true,
+  menu_item_unavailable: true,
+  cart_item_not_found: true,
+  cart_qty_limit: true,
+  cart_lines_limit: true,
+  cart_comment_too_long: true,
 };
 
 function isApiErrorCode(value: unknown): value is ApiErrorCode {
@@ -47,7 +58,8 @@ async function readErrorCode(response: Response): Promise<ApiErrorCode | null> {
   }
   if (typeof body !== "object" || body === null) return null;
   const detail = (body as { detail?: unknown }).detail;
-  if (typeof detail !== "object" || detail === null || Array.isArray(detail)) return null;
+  if (typeof detail !== "object" || detail === null || Array.isArray(detail))
+    return null;
   const code = (detail as { code?: unknown }).code;
   return isApiErrorCode(code) ? code : null;
 }
@@ -57,18 +69,35 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-async function requestJson<T>(method: "GET" | "POST" | "PUT", path: string, options: RequestOptions = {}): Promise<T> {
+type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+async function requestJson<T>(
+  method: HttpMethod,
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
   const { body, signal } = options;
-  const init: RequestInit = { method, headers: { Accept: "application/json" }, signal };
+  const init: RequestInit = {
+    method,
+    headers: { Accept: "application/json" },
+    signal,
+  };
   if (body !== undefined) {
     // Изменяющие запросы гостя принимают только JSON-тело (NFR-5 spec #9).
-    init.headers = { Accept: "application/json", "Content-Type": "application/json" };
+    init.headers = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
     init.body = JSON.stringify(body);
   }
   const response = await fetch(path, init);
   if (!response.ok) {
     const code = await readErrorCode(response);
-    throw new ApiError(response.status, `Запрос ${path} завершился с кодом ${response.status}`, code);
+    throw new ApiError(
+      response.status,
+      `Запрос ${path} завершился с кодом ${response.status}`,
+      code,
+    );
   }
   return (await response.json()) as T;
 }
@@ -90,15 +119,97 @@ export function enterTable(
   lang: GuestLang | null,
   signal?: AbortSignal,
 ): Promise<GuestEntryResponse> {
-  return requestJson<GuestEntryResponse>("POST", "/api/guest/v1/entry", { body: { token, lang }, signal });
+  return requestJson<GuestEntryResponse>("POST", "/api/guest/v1/entry", {
+    body: { token, lang },
+    signal,
+  });
 }
 
 /** Данные действующей сессии: `GET /api/guest/v1/session` (401 — см. ApiError.code). */
-export function getGuestSession(signal?: AbortSignal): Promise<GuestSessionResponse> {
-  return requestJson<GuestSessionResponse>("GET", "/api/guest/v1/session", { signal });
+export function getGuestSession(
+  signal?: AbortSignal,
+): Promise<GuestSessionResponse> {
+  return requestJson<GuestSessionResponse>("GET", "/api/guest/v1/session", {
+    signal,
+  });
 }
 
 /** Смена языка устройства: `PUT /api/guest/v1/session/lang` с телом `{lang}` (ADR-9.4). */
-export function setGuestLang(lang: GuestLang, signal?: AbortSignal): Promise<GuestSessionResponse> {
-  return requestJson<GuestSessionResponse>("PUT", "/api/guest/v1/session/lang", { body: { lang }, signal });
+export function setGuestLang(
+  lang: GuestLang,
+  signal?: AbortSignal,
+): Promise<GuestSessionResponse> {
+  return requestJson<GuestSessionResponse>(
+    "PUT",
+    "/api/guest/v1/session/lang",
+    { body: { lang }, signal },
+  );
+}
+
+// --- Меню и корзина гостя /api/guest/v1 (#10). Мутации корзины возвращают всю корзину;
+// 401 visit_closed — визит закрыт, тихий повторный вход не делается (#9).
+
+const GUEST_API = "/api/guest/v1";
+
+/** Меню по категориям с ценами по тарифу стола: `GET /api/guest/v1/menu`. */
+export function getMenu(signal?: AbortSignal): Promise<GuestMenuResponse> {
+  return requestJson<GuestMenuResponse>("GET", `${GUEST_API}/menu`, { signal });
+}
+
+/** Карточка позиции: `GET /api/guest/v1/menu/items/{itemId}` (404 menu_item_not_found). */
+export function getDish(
+  itemId: string,
+  signal?: AbortSignal,
+): Promise<GuestDish> {
+  return requestJson<GuestDish>(
+    "GET",
+    `${GUEST_API}/menu/items/${encodeURIComponent(itemId)}`,
+    { signal },
+  );
+}
+
+/** Корзина визита: `GET /api/guest/v1/cart`. */
+export function getCart(signal?: AbortSignal): Promise<GuestCart> {
+  return requestJson<GuestCart>("GET", `${GUEST_API}/cart`, { signal });
+}
+
+/** Добавить позицию: `POST /api/guest/v1/cart/items` (409 menu_item_unavailable, 422 cart_*). */
+export function addCartItem(
+  body: CartAddBody,
+  signal?: AbortSignal,
+): Promise<GuestCart> {
+  return requestJson<GuestCart>("POST", `${GUEST_API}/cart/items`, {
+    body,
+    signal,
+  });
+}
+
+/** Изменить строку: `PATCH /api/guest/v1/cart/items/{lineId}` (404 cart_item_not_found). */
+export function updateCartLine(
+  lineId: string,
+  body: CartUpdateBody,
+  signal?: AbortSignal,
+): Promise<GuestCart> {
+  return requestJson<GuestCart>(
+    "PATCH",
+    `${GUEST_API}/cart/items/${encodeURIComponent(lineId)}`,
+    { body, signal },
+  );
+}
+
+/** Удалить строку: `DELETE /api/guest/v1/cart/items/{lineId}` (повторное удаление — 200). */
+export function removeCartLine(
+  lineId: string,
+  signal?: AbortSignal,
+): Promise<GuestCart> {
+  return requestJson<GuestCart>(
+    "DELETE",
+    `${GUEST_API}/cart/items/${encodeURIComponent(lineId)}`,
+    { signal },
+  );
+}
+
+/** Очистить корзину: `DELETE /api/guest/v1/cart`. */
+export function clearCart(signal?: AbortSignal): Promise<GuestCart> {
+  return requestJson<GuestCart>("DELETE", `${GUEST_API}/cart`, { signal });
 }

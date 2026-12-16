@@ -112,6 +112,14 @@ def test_guest_services_do_not_import_http_layer() -> None:
     assert offenders == []
 
 
+def test_guest_cart_does_not_import_orders() -> None:
+    """#10 (arch «ИИ»): у корзины нет функции отправки заказа — ``app/guest/cart.py`` пишет только
+    ``cart_items``; заказ создаёт только ``POST /orders`` #12."""
+    path = APP_DIR / "guest" / "cart.py"
+    assert path.is_file()
+    assert not _imports_any(path, ("app.models.order",))
+
+
 def test_core_does_not_import_menu_sync() -> None:
     offenders = [
         path.relative_to(APP_DIR).as_posix()

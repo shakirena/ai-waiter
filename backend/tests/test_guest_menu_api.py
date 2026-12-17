@@ -592,3 +592,77 @@ async def test_check_rate_limit_allowed_and_retry_after_minimum() -> None:
     assert info.value.status_code == 429
     assert info.value.headers == {"Cache-Control": "no-store", "Retry-After": "1"}
     assert info.value.detail == {"code": "rate_limited"}
+
+
+# ================================================================ G5 (tester): недостающие проверки spec
+
+
+async def test_delete_line_id_must_be_uuid(
+    make_client: Callable[..., AsyncClient], services: dict[str, Recorder]
+) -> None:
+    """E-5 (DELETE): ``line_id`` не UUID — 422 валидации пути, сервис не вызывается."""
+    response = await make_client().delete(f"{CART_ITEMS}/not-a-uuid")
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+    assert services["remove_line"].calls == []
+
+
+@pytest.mark.parametrize("comment", ["x" * 201, " " * 201, "​" * 201])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+async def test_comment_over_200_before_normalization_is_422(
+    make_client: Callable[..., AsyncClient], services: dict[str, Recorder], method: str, comment: str
+) -> None:
+    """E-15: комментарий длиннее 200 символов до нормализации (в том числе из одних пробелов или
+    zero-width) — 422 валидации тела в ``POST`` и ``PATCH``, сервис не вызывается."""
+    if method == "POST":
+        response = await make_client().post(CART_ITEMS, json={"menu_item_id": str(ITEM_ID), "comment": comment})
+    else:
+        response = await make_client().patch(f"{CART_ITEMS}/{LINE_ID}", json={"comment": comment})
+    assert response.status_code == 422
+    assert services["add_item"].calls == [] and services["update_line"].calls == []
+
+
+async def test_comment_of_200_chars_is_accepted(
+    make_client: Callable[..., AsyncClient], services: dict[str, Recorder]
+) -> None:
+    """E-15 (граница): ровно 200 символов — тело валидно, сервис получает комментарий как есть."""
+    comment = "я" * 200
+    response = await make_client().post(CART_ITEMS, json={"menu_item_id": str(ITEM_ID), "comment": comment})
+    assert response.status_code == 200
+    assert services["add_item"].calls[0][1]["comment"] == comment
+
+
+@pytest.mark.parametrize("qty", [1, 99])
+async def test_qty_bounds_are_accepted(
+    make_client: Callable[..., AsyncClient], services: dict[str, Recorder], qty: int
+) -> None:
+    """FR-5, NFR-2: ``qty`` 1…99 включительно — валидно для ``POST`` и ``PATCH`` (лимит заведения проверяет
+    сервис)."""
+    client = make_client()
+    assert (await client.post(CART_ITEMS, json={"menu_item_id": str(ITEM_ID), "qty": qty})).status_code == 200
+    assert (await client.patch(f"{CART_ITEMS}/{LINE_ID}", json={"qty": qty})).status_code == 200
+    assert services["add_item"].calls[0][1]["qty"] == qty
+    assert services["update_line"].calls[0][1]["qty"] == qty
+
+
+async def test_dish_response_has_no_internal_fields(
+    make_client: Callable[..., AsyncClient], services: dict[str, Recorder]
+) -> None:
+    """E-23 (карточка): в ответе нет ``price_tier``, ``external_id``, ``price_at_add``, ``visible_to_ai``;
+    ``Cache-Control: no-store``; деньги строкой."""
+    response = await make_client().get(f"{MENU}/items/{ITEM_ID}")
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["price"] == "4.50"
+    for leaked in ("price_tier", "external_id", "price_at_add", "visible_to_ai", "pos_name", str(TENANT_ID)):
+        assert leaked not in response.text
+
+
+def test_cart_service_has_no_rate_limiter_and_no_order_submit() -> None:
+    """E-20, FR-13, AI-1: сервис корзины (его вызовет бот #11) не обращается к ``RateLimiter`` — HTTP-лимит
+    стола правки бота не считают; функции отправки заказа в сервисе нет."""
+    import inspect
+
+    source = inspect.getsource(cart_service)
+    assert "ratelimit" not in source.lower() and "RateLimiter" not in source
+    public = {name for name in cart_service.__all__ if callable(getattr(cart_service, name))}
+    assert not {name for name in public if "order" in name.lower() or "submit" in name.lower()}

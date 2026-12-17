@@ -9,11 +9,12 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.ids import new_id
@@ -447,3 +448,103 @@ async def test_list_menu_2000_items_single_query(db_session: AsyncSession, tenan
     assert len(menu.categories) == 20
     assert sum(len(c.items) for c in menu.categories) == 2000
     assert elapsed < 0.5
+
+
+# ================================================================ G5 (tester): недостающие проверки spec
+
+
+async def test_dish_card_price_default_fallback_for_vip_table(
+    db_session: AsyncSession, tenant: Tenant, ctx: GuestContext
+) -> None:
+    """E-1 (карточка): стол ``vip``, у позиции только ``default`` — карточка с ценой ``default``;
+    при наличии ``vip`` — цена ``vip``."""
+    cat = await category(db_session, tenant.id, "Esas")
+    tea = await dish(db_session, tenant.id, cat.id, "Cay", prices={"default": "2.00"})
+    kabab = await dish(db_session, tenant.id, cat.id, "Kabab", prices={"default": "8.00", "vip": "10.00"})
+    assert (await get_dish(db_session, ctx, tea.id)).model_dump(mode="json")["price"] == "2.00"
+    assert (await get_dish(db_session, ctx, kabab.id)).price == Decimal("10.00")
+
+
+async def test_priceless_dish_card_and_order_log_warning(
+    db_session: AsyncSession, tenant: Tenant, ctx: GuestContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    """E-2: позиция без цены тарифа и без ``default`` — 404 в карточке и при добавлении, неотличимо от
+    несуществующей; WARNING с ``tenant_id``/``menu_item_id`` из ``get_dish`` и ``resolve_orderable_item``."""
+    cat = await category(db_session, tenant.id, "Esas")
+    priceless = await dish(db_session, tenant.id, cat.id, "Priceless", prices={"other": "3.00"})
+    with caplog.at_level(logging.WARNING, logger="app.guest.menu"):
+        with pytest.raises(MenuItemNotFoundError) as card_error:
+            await get_dish(db_session, ctx, priceless.id)
+        with pytest.raises(MenuItemNotFoundError):
+            await resolve_orderable_item(db_session, ctx, priceless.id)
+    with pytest.raises(MenuItemNotFoundError) as missing_error:
+        await get_dish(db_session, ctx, uuid.uuid4())
+    assert type(card_error.value) is type(missing_error.value)
+    records = [r for r in caplog.records if r.name == "app.guest.menu"]
+    assert len(records) == 2
+    for record in records:
+        assert record.levelno == logging.WARNING
+        assert record.menu_item_id == str(priceless.id)  # type: ignore[attr-defined]
+        assert record.tenant_id == str(tenant.id)  # type: ignore[attr-defined]
+
+
+async def test_category_name_falls_back_to_pos_name(
+    db_session: AsyncSession, tenant: Tenant, table: Table, visit: Visit
+) -> None:
+    """E-3 (категория): нет названия категории на языке сессии (нет или только пробелы) — ``pos_name``;
+    на другом языке название не берётся."""
+    first = await category(db_session, tenant.id, "Sorbalar", name_az="Şorbalar", sort_key="1")
+    second = await category(db_session, tenant.id, "Salatlar", name_ru="   ", sort_key="2")
+    await dish(db_session, tenant.id, first.id, "Mercimek")
+    await dish(db_session, tenant.id, second.id, "Coban")
+    ru = await list_menu(db_session, guest_ctx(tenant, table, visit, lang=Lang.RU))
+    assert [c.name for c in ru.categories] == ["Sorbalar", "Salatlar"]
+    az = await list_menu(db_session, guest_ctx(tenant, table, visit, lang=Lang.AZ))
+    assert [c.name for c in az.categories] == ["Şorbalar", "Salatlar"]
+
+
+async def test_menu_reads_do_not_extend_visit(
+    db_session: AsyncSession, tenant: Tenant, ctx: GuestContext, visit: Visit
+) -> None:
+    """FR-1: чтение меню, карточки и поиск не продлевают визит (``last_activity_at`` не меняется)."""
+    cat = await category(db_session, tenant.id, "Esas")
+    soup = await dish(db_session, tenant.id, cat.id, "Soup")
+    past = datetime.now(UTC) - timedelta(hours=2)
+    await db_session.execute(update(Visit).where(Visit.id == visit.id).values(last_activity_at=past))
+    await list_menu(db_session, ctx)
+    await get_dish(db_session, ctx, soup.id)
+    await search_menu(db_session, ctx, MenuSearchQuery(query="soup"))
+    last = (await db_session.execute(select(Visit.last_activity_at).where(Visit.id == visit.id))).scalar_one()
+    assert last == past
+
+
+async def test_category_of_priceless_or_ai_hidden_items_is_not_returned(
+    db_session: AsyncSession, tenant: Tenant, ctx: GuestContext
+) -> None:
+    """E-6, FR-3: категория, где все позиции без цены, не отдаётся; для ``for_ai`` не отдаётся категория,
+    где все позиции «не предлагать ботом» (E-24)."""
+    priceless_cat = await category(db_session, tenant.id, "OnlyPriceless", sort_key="1")
+    secret_cat = await category(db_session, tenant.id, "OnlySecret", sort_key="2")
+    await dish(db_session, tenant.id, priceless_cat.id, "P", prices={})
+    await dish(db_session, tenant.id, secret_cat.id, "S", meta={"visible_to_ai": False})
+    assert _names(await list_menu(db_session, ctx)) == [("OnlySecret", ["S"])]
+    assert (await list_menu(db_session, ctx, for_ai=True)).categories == []
+
+
+async def test_search_menu_price_by_table_tier_and_default_limit(
+    db_session: AsyncSession, tenant: Tenant, ctx: GuestContext
+) -> None:
+    """FR-13, AC-13: ``max_price`` сравнивается с ценой тарифа стола (``vip``, иначе ``default``), граница
+    включительно; по умолчанию не больше 10 результатов, ``limit = 20`` — 20."""
+    cat = await category(db_session, tenant.id, "Esas")
+    await dish(db_session, tenant.id, cat.id, "A vip over", prices={"default": "5.00", "vip": "7.00"}, sort_key="1")
+    await dish(db_session, tenant.id, cat.id, "B vip under", prices={"default": "9.00", "vip": "6.00"}, sort_key="2")
+    await dish(db_session, tenant.id, cat.id, "C default", prices={"default": "5.50"}, sort_key="3")
+    found = await search_menu(db_session, ctx, MenuSearchQuery(max_price="6.00"))
+    assert [(i.name, i.price) for i in found] == [("B vip under", Decimal("6.00")), ("C default", Decimal("5.50"))]
+
+    for n in range(25):
+        await dish(db_session, tenant.id, cat.id, f"Many {n:02}", sort_key=f"5{n:02}")
+    assert len(await search_menu(db_session, ctx, MenuSearchQuery(query="many"))) == 10
+    many = await search_menu(db_session, ctx, MenuSearchQuery(query="many", limit=20))
+    assert [i.name for i in many] == [f"Many {n:02}" for n in range(20)]

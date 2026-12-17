@@ -41,7 +41,7 @@ from app.guest.errors import (
 from app.guest.limits import CartLimits
 from app.main import create_app
 from app.models.enums import VisitClosedBy
-from app.models.menu import Category, MenuItem
+from app.models.menu import Category, MenuItem, MenuItemPrice
 from app.models.tenant import Table, Tenant
 from app.models.visit import CartItem, Visit
 from app.schemas.guest_menu import CartLineStatus, GuestCartOut
@@ -742,3 +742,226 @@ async def test_http_closed_visit(
         await client.post(CART_ITEMS, json={"menu_item_id": str(menu.tea)}, headers=cookie),
     ):
         assert _error(response) == (401, {"detail": {"code": "visit_closed"}})
+
+
+# ================================================================ G5 (tester): недостающие проверки spec
+
+
+async def test_comment_merge_keeps_order_of_other_lines(
+    db_session: AsyncSession, ctx: GuestContext, menu: Menu
+) -> None:
+    """AC-7: правимая строка между другими — удаляется, сохранённая строка и строки после неё остаются на
+    своих местах; итог пересчитан."""
+    first = await cart.add_item(db_session, ctx, menu_item_id=menu.soup, comment="без лука")
+    second = await cart.add_item(db_session, ctx, menu_item_id=menu.soup, qty=2)
+    await cart.add_item(db_session, ctx, menu_item_id=menu.tea)
+    kept_id = _line(first, menu.soup, "без лука").id
+
+    result = await cart.update_line(db_session, ctx, _line(second, menu.soup).id, comment="  без   лука ")
+
+    assert [(x.id, x.menu_item_id, x.comment, x.qty) for x in result.lines] == [
+        (kept_id, menu.soup, "без лука", 3),
+        (result.lines[1].id, menu.tea, "", 1),
+    ]
+    assert (result.total, result.item_count) == (Decimal("4.50") * 3 + Decimal("2.00"), 4)
+    assert len(await _rows(db_session, ctx)) == 2
+
+
+async def test_priceless_line_is_not_in_menu(db_session: AsyncSession, ctx: GuestContext, menu: Menu) -> None:
+    """E-2 (корзина): у позиции пропали все цены после добавления — строка ``not_in_menu`` без цены, вне
+    ``total``; повторное добавление — 404-ошибка; рост ``qty`` — 409, уменьшение — можно."""
+    added = await cart.add_item(db_session, ctx, menu_item_id=menu.tea, qty=2)
+    await cart.add_item(db_session, ctx, menu_item_id=menu.soup)
+    line_id = _line(added, menu.tea).id
+    await db_session.execute(delete(MenuItemPrice).where(MenuItemPrice.menu_item_id == menu.tea))
+    await db_session.commit()
+
+    result = await cart.get_cart(db_session, ctx)
+    tea = _line(result, menu.tea)
+    assert (tea.status, tea.unit_price, tea.line_total, tea.price_changed) == (
+        CartLineStatus.NOT_IN_MENU,
+        None,
+        None,
+        False,
+    )
+    assert (result.total, result.item_count, result.has_unavailable) == (Decimal("4.50"), 1, True)
+    assert result.model_dump(mode="json")["lines"][0]["unit_price"] is None
+    with pytest.raises(MenuItemNotFoundError):
+        await cart.add_item(db_session, ctx, menu_item_id=menu.tea)
+    with pytest.raises(MenuItemUnavailableError):
+        await cart.update_line(db_session, ctx, line_id, qty=3)
+    assert _line(await cart.update_line(db_session, ctx, line_id, qty=1), menu.tea).qty == 1
+
+
+async def test_hidden_line_comment_change_and_delete(db_session: AsyncSession, ctx: GuestContext, menu: Menu) -> None:
+    """E-7 (скрытая позиция): после скрытия строку можно прокомментировать и удалить; статус ``not_in_menu``."""
+    added = await cart.add_item(db_session, ctx, menu_item_id=menu.soup, qty=2)
+    line_id = added.lines[0].id
+    await db_session.execute(update(MenuItem).where(MenuItem.id == menu.soup).values(is_hidden=True))
+    await db_session.commit()
+    commented = await cart.update_line(db_session, ctx, line_id, comment=" потом ")
+    assert [(x.comment, x.qty, x.status) for x in commented.lines] == [("потом", 2, CartLineStatus.NOT_IN_MENU)]
+    assert (await cart.remove_line(db_session, ctx, line_id)).lines == []
+
+
+async def test_guest_added_ai_hidden_item_is_in_cart(
+    db_session: AsyncSession, ctx: GuestContext, menu: Menu, tenant: Tenant
+) -> None:
+    """E-24, Q-6: гость добавил блюдо «не предлагать ботом» — оно в корзине со статусом ``ok`` и в итоге
+    (``cart_view`` бота видит ту же корзину — ``get_cart`` без ``for_ai``)."""
+    secret = await dish(
+        db_session, tenant.id, menu.category_id, "Gunun", prices={"default": "3.00"}, meta={"visible_to_ai": False}
+    )
+    secret_id = secret.id
+    await db_session.commit()
+    await cart.add_item(db_session, ctx, menu_item_id=secret_id)
+    result = await cart.get_cart(db_session, ctx)
+    [line] = result.lines
+    assert (line.menu_item_id, line.status, line.unit_price, result.total) == (
+        secret_id,
+        CartLineStatus.OK,
+        Decimal("3.00"),
+        Decimal("3.00"),
+    )
+
+
+async def test_lowered_lines_limit_keeps_lines_blocks_new(
+    db_session: AsyncSession, ctx: GuestContext, menu: Menu, tenant: Tenant
+) -> None:
+    """E-30 (``max_lines``): строки сверх сниженного лимита не удаляются; новая строка — ``CartLinesLimitError``;
+    слияние в существующую строку, уменьшение и удаление — можно."""
+    bread = await dish(db_session, tenant.id, menu.category_id, "Corek", prices={"default": "0.50"})
+    bread_id = bread.id
+    await db_session.commit()
+    await cart.add_item(db_session, ctx, menu_item_id=menu.soup)
+    await cart.add_item(db_session, ctx, menu_item_id=menu.tea)
+    added = await cart.add_item(db_session, ctx, menu_item_id=bread_id)
+    lowered = _with_limits(ctx, max_lines=2)
+
+    assert len((await cart.get_cart(db_session, lowered)).lines) == 3
+    with pytest.raises(CartLinesLimitError):
+        await cart.add_item(db_session, lowered, menu_item_id=menu.soup, comment="острый")
+    merged = await cart.add_item(db_session, lowered, menu_item_id=menu.tea, qty=2)
+    assert [x.qty for x in merged.lines] == [1, 3, 1]
+    after_delete = await cart.remove_line(db_session, lowered, _line(added, bread_id).id)
+    assert len(after_delete.lines) == 2
+    with pytest.raises(CartLinesLimitError):
+        await cart.add_item(db_session, lowered, menu_item_id=bread_id)
+
+
+async def test_comment_limit_on_update(db_session: AsyncSession, ctx: GuestContext, menu: Menu) -> None:
+    """E-19 (PATCH): ``comment_max = 0`` — непустой комментарий 422-ошибкой, пробельный (пустой после
+    нормализации) — можно, строка не меняется."""
+    added = await cart.add_item(db_session, ctx, menu_item_id=menu.soup, qty=2)
+    line_id = added.lines[0].id
+    banned = _with_limits(ctx, comment_max=0)
+    with pytest.raises(CartCommentTooLongError):
+        await cart.update_line(db_session, banned, line_id, comment="x")
+    result = await cart.update_line(db_session, banned, line_id, comment=" \t​ ")
+    assert [(x.comment, x.qty) for x in result.lines] == [("", 2)]
+
+
+async def test_http_foreign_and_closed_visit_lines(
+    http: Callable[..., AsyncClient], db_session: AsyncSession, tenant: Tenant, table: Table, menu: Menu
+) -> None:
+    """AC-12, E-22 через HTTP: строка корзины заведения B и строка закрытого прошлого визита своего стола —
+    ``PATCH`` 404 ``cart_item_not_found`` (как несуществующий ``id``), ``DELETE`` 200 с корзиной гостя;
+    чужие строки не меняются."""
+    token, tenant_id, table_id = table.qr_token, tenant.id, table.id
+    closed = await create_visit(
+        db_session, tenant_id, table_id, status="closed", closed_at=datetime.now(UTC), closed_by="staff"
+    )
+    old_line = CartItem(
+        tenant_id=tenant_id, visit_id=closed.id, menu_item_id=menu.tea, qty=3, price_tier="vip", price_at_add=2
+    )
+    other = await create_tenant(db_session, name="Кафе Б")
+    other_item = await dish(db_session, other.id, (await category(db_session, other.id, "X")).id, "X")
+    other_visit = await create_visit(db_session, other.id)
+    foreign_line = CartItem(
+        tenant_id=other.id,
+        visit_id=other_visit.id,
+        menu_item_id=other_item.id,
+        qty=4,
+        price_tier="default",
+        price_at_add=1,
+    )
+    db_session.add_all([old_line, foreign_line])
+    await db_session.flush()
+    ids = {"old": old_line.id, "foreign": foreign_line.id, "missing": uuid.uuid4()}
+    await db_session.commit()
+    client = http()
+    cookie = await _enter(client, token)
+    own = (await client.post(CART_ITEMS, json={"menu_item_id": str(menu.soup)}, headers=cookie)).json()
+
+    responses = {}
+    for name, line_id in ids.items():
+        patched = await client.patch(f"{CART_ITEMS}/{line_id}", json={"qty": 1, "comment": "x"}, headers=cookie)
+        deleted = await client.delete(f"{CART_ITEMS}/{line_id}", headers=cookie)
+        responses[name] = (_error(patched), deleted.status_code, deleted.json())
+    assert responses["old"] == responses["foreign"] == responses["missing"]
+    assert responses["missing"] == ((404, {"detail": {"code": "cart_item_not_found"}}), 200, own)
+    rows = select(CartItem.id, CartItem.qty, CartItem.comment).where(CartItem.id.in_([ids["old"], ids["foreign"]]))
+    assert sorted((qty, comment) for _, qty, comment in (await db_session.execute(rows)).all()) == [(3, ""), (4, "")]
+
+
+async def test_http_cart_settings_not_object_uses_defaults(
+    http: Callable[..., AsyncClient], db_session: AsyncSession, tenant: Tenant, table: Table, menu: Menu
+) -> None:
+    """E-29 через HTTP: ``settings["cart"]`` — строка; гость получает обычные ответы, лимиты по умолчанию
+    (``max_qty = 20``)."""
+    token, tenant_id = table.qr_token, tenant.id
+    await db_session.execute(update(Tenant).where(Tenant.id == tenant_id).values(settings={"cart": "много"}))
+    await db_session.commit()
+    client = http()
+    cookie = await _enter(client, token)
+    assert (await client.get(MENU, headers=cookie)).status_code == 200
+    body = {"menu_item_id": str(menu.tea), "qty": 20}
+    assert (await client.post(CART_ITEMS, json=body, headers=cookie)).json()["lines"][0]["qty"] == 20
+    assert _error(await client.post(CART_ITEMS, json={"menu_item_id": str(menu.tea)}, headers=cookie)) == (
+        422,
+        {"detail": {"code": "cart_qty_limit"}},
+    )
+
+
+async def test_remove_missing_line_and_clear_empty_cart_touch_visit(
+    db_session: AsyncSession, ctx: GuestContext, menu: Menu
+) -> None:
+    """TC-94-003 (arch «Реализация», п. 5): ``DELETE`` несуществующей строки и очистка пустой корзины —
+    текущая корзина без ошибки, но ``visits.last_activity_at`` обновляется (правка корзины — активность гостя)."""
+    past = await _age_visit(db_session, ctx.visit_id)
+    result = await cart.remove_line(db_session, ctx, uuid.uuid4())
+    assert result.lines == []
+    after_remove = await _last_activity(db_session, ctx.visit_id)
+    assert after_remove > past
+
+    past = await _age_visit(db_session, ctx.visit_id)
+    assert (await cart.clear_cart(db_session, ctx)).lines == []
+    assert await _last_activity(db_session, ctx.visit_id) > past
+
+
+async def test_comment_change_merges_unavailable_lines_without_conflict(
+    db_session: AsyncSession, ctx: GuestContext, menu: Menu
+) -> None:
+    """TC-95-004 (arch «Реализация», п. 7, фиксация текущего поведения): у позиции из стоп-листа смена
+    комментария сливает строку с другой строкой той же позиции — ``qty`` растёт без 409, проверяется только
+    ``max_qty``; статус строки остаётся ``unavailable``."""
+    await cart.add_item(db_session, ctx, menu_item_id=menu.tea, qty=2)
+    added = await cart.add_item(db_session, ctx, menu_item_id=menu.tea, qty=1, comment="без сахара")
+    line_id = _line(added, menu.tea, "без сахара").id
+    await db_session.execute(update(MenuItem).where(MenuItem.id == menu.tea).values(is_available=False))
+    await db_session.commit()
+
+    merged = await cart.update_line(db_session, ctx, line_id, comment="")
+    assert [(x.menu_item_id, x.qty, x.comment, x.status) for x in merged.lines] == [
+        (menu.tea, 3, "", CartLineStatus.UNAVAILABLE)
+    ]
+    assert (merged.total, merged.item_count, merged.has_unavailable) == (Decimal("0.00"), 0, True)
+
+    second = _with_limits(ctx, max_qty=3)  # слияние 3 + 1 сверх max_qty — 422 и для недоступной позиции
+    await db_session.execute(update(MenuItem).where(MenuItem.id == menu.tea).values(is_available=True))
+    await db_session.commit()
+    extra = await cart.add_item(db_session, second, menu_item_id=menu.tea, qty=1, comment="x")
+    await db_session.execute(update(MenuItem).where(MenuItem.id == menu.tea).values(is_available=False))
+    await db_session.commit()
+    with pytest.raises(CartQtyLimitError):
+        await cart.update_line(db_session, second, _line(extra, menu.tea, "x").id, comment="")

@@ -1,0 +1,43 @@
+# Story #12: Оформление заказа — идемпотентность и перепроверка цены (stories #103–#114)
+
+*Каждый агент дописывает свой раздел — не перезаписывает чужие.*
+
+**Spec:** docs/specs/feature-12-place-order.md · **Arch:** docs/arch/feature-12-place-order.md (ADR-12.1…12.7)
+
+---
+
+## 📋 Задача (analyst)
+
+**AC:** 12 stories, по одному G/W/T; FR-n ↔ AC-n ↔ story по порядку (#103 — FR-1/AC-1 … #114 — FR-12/AC-12). Ключевые:
+- #103 — Given корзина на 22.00 и её `version` When `POST /api/guest/v1/orders` `{idempotency_key, cart_version}` Then 201, заказ `submitted` со снимками цен, событие `created`, корзина пуста. Поле `GuestCartOut.version` входит в эту story.
+- #104 — Given заказ с ключом K создан, ответ потерян When повтор с K Then 200, тот же заказ, корзина не тронута.
+- #105 — Given цена изменилась после показа итога When отправка со старой версией Then 409 `cart_changed` с новой корзиной, ничего не записано.
+- #106 — Given получен `cart_changed` When тот же ключ + новая версия Then 201 по новой сумме.
+- #107 `cart_has_unavailable`, #108 `cart_empty`, #109 дозаказ, #110 `order_total_limit`, #111 rate-limit, #112 чужой ключ, #113 без ИИ, #114 `submitOrder()`.
+
+**Роли:** гость (сессия #9, любой телефон стола); официант — косвенно (получает `submitted`); ИИ #11 — отправить заказ не может.
+
+**Ограничения (вне scope):** `GET /orders` и статус гостю (FR-9 ТЗ), экран итога, жизненный цикл ключа, `guest.cart_changed` — #13; лента и решения официанта — #14/#20/#21; касса — #17; эскалация — #23; общий IP-лимит — #26; `GET /cart` 500 при сумме сверх предела (DEC-020).
+
+**Зависимости:** #10 (влит), #9, #7. Внутри: #103 → (#104, #105, #109, #110, #111, #113) → (#106, #107, #108, #112, #114).
+
+**Вопросы владельцу (не блокируют, действует рекомендация):** Q-1 совпавшая версия = подтверждение (да); Q-2 `GET /orders` — в #13; Q-3 сумма сверх предела → 422 (да); Q-4 лимит отправки = лимит корзины, отдельный счётчик (да); Q-5 заказ с недоступной строкой отклоняется целиком (да).
+
+## 🏗️ Архитектура (architect)
+
+**Решения:** DEC-021 (ключ и версия корзины), DEC-022 (данные рядом с `code` в ошибке), DEC-023 (единственная точка создания заказа, события после COMMIT).
+
+**Миграции нет:** `orders`, `order_items`, `order_events` (0004) и `cart_items` (0003) достаточны.
+
+**API:** `POST /api/guest/v1/orders` `{idempotency_key, cart_version}` → 201 создан / 200 повтор. 409 `cart_empty` | `cart_has_unavailable` | `cart_changed` (с `detail.cart`), 409 `idempotency_key_conflict`, 422 `order_total_limit`, 401, 429, 503.
+
+**Транзакция:** `lock_open_visit` → поиск ключа → один SELECT корзины с текущими ценами → пусто → предел суммы → недоступные → версия → INSERT `orders` `ON CONFLICT DO NOTHING` → `order_items`, `order_events` → удаление строк корзины → `touch_visit` → COMMIT. Предел проверяется по сырым строкам до `GuestCartOut`.
+
+**Developer:**
+- `cart.py`: разделить `_load_cart` на `load_cart_lines` (сырые `CartLine`), `cart_total`, `cart_version`, `build_cart`, `delete_visit_lines`; `app.models.order` не импортировать.
+- `GuestCartOut.version: str` (обязательное) и `GuestCart.version` в TS; поправить `test_guest_menu_api.py::_cart`, `test_guest_menu_helpers.py`, `client.test.ts::cartBody`.
+- Реализовать стабы `app/guest/orders.py`, `app/api/guest_orders.py` (убрать `noqa: F401`), `submitOrder` и заполнение `ApiError.cart`; роутер подключить в `create_app` последним шагом.
+- В версии цену форматировать `format_money`; в лог не писать корзину, комментарии и ключ.
+- Гонки с настоящим COMMIT: уборка через `TRUNCATE order_events, order_items, orders` (только тестовая БД).
+
+**Требования к #13:** ключ один на экран итога, хранится до 200/201, затем новый; версия — только от показанной корзины, без автоповтора с версией из 409; публикация `guest.cart_changed` из роутера после COMMIT при `created = True`.

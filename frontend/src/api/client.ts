@@ -7,8 +7,10 @@ import type {
   GuestEntryResponse,
   GuestLang,
   GuestMenuResponse,
+  GuestOrder,
   GuestSessionResponse,
   HealthResponse,
+  OrderSubmitBody,
 } from "./types";
 
 // Все запросы — относительные пути (same-origin, ADR-3): без адресов и CORS.
@@ -19,6 +21,8 @@ export class ApiError extends Error {
     message: string,
     // Код из тела {"detail": {"code": "..."}} (ADR-9.6, #9); null — тела с кодом нет (в т. ч. 422 валидации).
     public readonly code: ApiErrorCode | null = null,
+    // Актуальная корзина из detail.cart (409 cart_* отправки заказа, #12); заполнение — story «Клиент frontend».
+    public readonly cart: GuestCart | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -42,6 +46,11 @@ const KNOWN_ERROR_CODES: Record<ApiErrorCode, true> = {
   cart_qty_limit: true,
   cart_lines_limit: true,
   cart_comment_too_long: true,
+  cart_empty: true,
+  cart_has_unavailable: true,
+  cart_changed: true,
+  idempotency_key_conflict: true,
+  order_total_limit: true,
 };
 
 function isApiErrorCode(value: unknown): value is ApiErrorCode {
@@ -212,4 +221,20 @@ export function removeCartLine(
 /** Очистить корзину: `DELETE /api/guest/v1/cart`. */
 export function clearCart(signal?: AbortSignal): Promise<GuestCart> {
   return requestJson<GuestCart>("DELETE", `${GUEST_API}/cart`, { signal });
+}
+
+// --- Отправка заказа (#12)
+
+/**
+ * Отправить корзину официанту: `POST /api/guest/v1/orders`. Повтор с тем же `idempotency_key` возвращает
+ * тот же заказ. 409 cart_empty | cart_has_unavailable | cart_changed — актуальная корзина в `ApiError.cart`.
+ * СТАБ: реализация — story «Клиент frontend для отправки заказа».
+ */
+export function submitOrder(
+  body: OrderSubmitBody,
+  signal?: AbortSignal,
+): Promise<GuestOrder> {
+  void body;
+  void signal;
+  return Promise.reject(new Error("not implemented"));
 }

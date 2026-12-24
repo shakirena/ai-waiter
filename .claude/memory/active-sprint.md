@@ -6,7 +6,11 @@
 
 ## Ready for Dev
 
-*(пусто)*
+- Feature #12 (оформление заказа: идемпотентность и перепроверка цены; backend, frontend, priority:high, size:l) и stories #103–#114. G1 и G2 PASS 2026-12-24. Ветка feature/12-place-order.
+  - Spec: docs/specs/feature-12-place-order.md; arch: docs/arch/feature-12-place-order.md (ADR-12.1…12.7); DEC-021…DEC-023; story memory — story-12.md. Миграций, env и настроек нет.
+  - Порядок: #103 → (#104, #105, #109, #110, #111, #113) → (#106, #107, #108, #112, #114).
+  - Стабы: backend/app/guest/orders.py, app/api/guest_orders.py (роутер не подключён), app/schemas/guest_orders.py, app/{guest,api}/errors.py; frontend/src/api/{types,client}.ts.
+  - Открытые вопросы владельцу Q-1…Q-5 (spec) не блокируют: действуют рекомендации.
 
 ## In Development (WIP: 0/5)
 

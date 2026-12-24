@@ -32,6 +32,12 @@ class ErrorCode(StrEnum):
     CART_QTY_LIMIT = "cart_qty_limit"  # 422
     CART_LINES_LIMIT = "cart_lines_limit"  # 422
     CART_COMMENT_TOO_LONG = "cart_comment_too_long"  # 422
+    # отправка заказа (#12); первые три — с актуальной корзиной detail.cart (DEC-022)
+    CART_EMPTY = "cart_empty"  # 409
+    CART_HAS_UNAVAILABLE = "cart_has_unavailable"  # 409
+    CART_CHANGED = "cart_changed"  # 409
+    IDEMPOTENCY_KEY_CONFLICT = "idempotency_key_conflict"  # 409
+    ORDER_TOTAL_LIMIT = "order_total_limit"  # 422
 
 
 class ApiErrorDetail(BaseModel):

@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable, Coroutine
 from datetime import timedelta
 from typing import Annotated, Any, Final
@@ -36,6 +35,7 @@ from app.api.guest_auth import (
     client_ip_key,
     set_guest_cookie,
 )
+from app.api.rate_limits import check_rate_limit, exception_chain_names
 from app.core.config import AppEnv, Settings
 from app.core.ratelimit import RateLimiter, rate_key
 from app.guest import entry as guest_entry
@@ -130,41 +130,19 @@ async def _check_entry_rate_limit(limiter: RateLimiter, host: str | None, limit:
     """``limit == 0`` — без лимита. Иначе ``limiter.hit(rate_key(ENTRY_RATE_SCOPE, "ip", client_ip_key(host)),
     limit=limit, window=ENTRY_RATE_WINDOW)``; не разрешено → 429 ``rate_limited`` с
     ``Retry-After = ceil(retry_after)`` (не меньше 1). Исключение самого лимитера (кроме
-    ``CancelledError``) — fail-open: WARNING с именами классов исключений по цепочке, без текста (ADR-9.7)."""
-    if limit == 0:
-        return
-    key = rate_key(ENTRY_RATE_SCOPE, "ip", client_ip_key(host))
-    try:
-        result = await limiter.hit(key, limit=limit, window=ENTRY_RATE_WINDOW)
-    except Exception as exc:  # CancelledError — BaseException, не перехватывается
-        logger.warning(
-            "Лимит попыток входа гостя не проверен, вход без лимита: %s",
-            _exception_chain_names(exc),
-            extra={"component": "rate_limiter"},
-        )
-        return
-    if result.allowed:
-        return
-    retry_after = max(1, math.ceil(result.retry_after))
-    logger.info("Отказ во входе гостя", extra={"code": ErrorCode.RATE_LIMITED.value})
-    raise api_error(
-        status.HTTP_429_TOO_MANY_REQUESTS,
-        ErrorCode.RATE_LIMITED,
-        {**NO_STORE_HEADERS, "Retry-After": str(retry_after)},
+    ``CancelledError``) — fail-open: WARNING с именами классов исключений по цепочке, без текста (ADR-9.7).
+    Проверку выполняет общий помощник ``app.api.rate_limits.check_rate_limit`` (#10, ADR-10.5)."""
+    await check_rate_limit(
+        limiter,
+        rate_key(ENTRY_RATE_SCOPE, "ip", client_ip_key(host)),
+        limit=limit,
+        window=ENTRY_RATE_WINDOW,
+        log_message="Лимит попыток входа гостя не проверен, вход без лимита",
     )
 
 
-def _exception_chain_names(exc: BaseException) -> str:
-    """Имена классов по цепочке причин (``ConnectionError <- OSError``): текст исключения может
-    содержать адрес Redis, он в лог не пишется."""
-    names: list[str] = []
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        names.append(type(current).__name__)
-        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
-    return " <- ".join(names)
+# Имя сохранено для совместимости (#9): реализация — ``app.api.rate_limits.exception_chain_names``.
+_exception_chain_names = exception_chain_names
 
 
 async def enforce_entry_rate_limit(request: Request, settings: SettingsDep, limiter: RateLimiterDep) -> None:

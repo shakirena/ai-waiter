@@ -1,5 +1,6 @@
 // Типы ответов API. Соответствуют Pydantic-схемам backend: app/api/health.py (health),
-// app/schemas/guest.py (вход гостя, #9), app/schemas/guest_menu.py (меню и корзина, #10).
+// app/schemas/guest.py (вход гостя, #9), app/schemas/guest_menu.py (меню и корзина, #10),
+// app/schemas/guest_orders.py (отправка заказа, #12).
 // Соглашения API: деньги — строка "12.50", время — ISO 8601 с зоной.
 
 export type AppMode = "single" | "scaled";
@@ -70,11 +71,27 @@ export type ApiErrorCode =
   | "cart_item_not_found"
   | "cart_qty_limit"
   | "cart_lines_limit"
-  | "cart_comment_too_long";
+  | "cart_comment_too_long"
+  // отправка заказа (#12)
+  | "cart_empty"
+  | "cart_has_unavailable"
+  | "cart_changed"
+  | "idempotency_key_conflict"
+  | "order_total_limit";
 
 // Тело ошибки /api/*: {"detail": {"code": "..."}}. 422 валидации тела — {"detail": [...]}.
 export interface ApiErrorBody {
   detail: { code: ApiErrorCode };
+}
+
+// Отказы POST /orders с актуальной корзиной: {"detail": {"code": "...", "cart": {...}}} (DEC-022).
+export type CartErrorCode = Extract<
+  ApiErrorCode,
+  "cart_empty" | "cart_has_unavailable" | "cart_changed"
+>;
+
+export interface CartErrorBody {
+  detail: { code: CartErrorCode; cart: GuestCart };
 }
 
 // --- Меню и корзина гостя /api/guest/v1 (#10, docs/arch/feature-10-guest-menu-cart.md,
@@ -158,3 +175,41 @@ export interface CartAddBody {
 // Хотя бы одно поле; qty — новое количество (не дельта).
 export type CartUpdateBody =
   { qty: number; comment?: string } | { qty?: number; comment: string };
+
+// --- Отправка заказа POST /api/guest/v1/orders (#12, docs/arch/feature-12-place-order.md,
+// backend/app/schemas/guest_orders.py)
+
+export interface OrderSubmitBody {
+  idempotency_key: string; // UUID: один на экран итога, тот же при повторах до 200/201
+  cart_version: string; // version корзины, показанной гостю
+}
+
+export type OrderStatus =
+  | "submitted"
+  | "edited"
+  | "confirmed"
+  | "rejected"
+  | "escalated"
+  | "sent_to_pos"
+  | "in_pos"
+  | "pos_failed";
+
+export interface GuestOrderItem {
+  id: string;
+  menu_item_id: string;
+  name: string;
+  qty: number;
+  comment: string;
+  unit_price: string;
+  line_total: string;
+}
+
+export interface GuestOrder {
+  id: string;
+  status: OrderStatus;
+  currency: string;
+  total: string;
+  item_count: number;
+  created_at: string; // ISO 8601 с зоной
+  items: GuestOrderItem[];
+}

@@ -1,5 +1,6 @@
-"""Доменные исключения гостя (#9, #10). HTTP-коды и тело ошибки назначают ``app/api/guest.py`` (ADR-9.6)
-и ``app/api/guest_menu.py`` (ADR-10.1); функции ИИ #11 переводят их в ``tool_result`` с ``is_error``.
+"""Доменные исключения гостя (#9, #10, #12). HTTP-коды и тело ошибки назначают ``app/api/guest.py`` (ADR-9.6),
+``app/api/guest_menu.py`` (ADR-10.1) и ``app/api/guest_orders.py`` (#12); функции ИИ #11 переводят ошибки меню
+и корзины в ``tool_result`` с ``is_error``.
 
 В текстах исключений нет токена, cookie, названий заведения и стола: они не должны попасть в лог
 или ответ. Соответствие исключение → ответ API:
@@ -19,9 +20,19 @@
 | ``CartQtyLimitError`` | 422 ``cart_qty_limit`` |
 | ``CartLinesLimitError`` | 422 ``cart_lines_limit`` |
 | ``CartCommentTooLongError`` | 422 ``cart_comment_too_long`` |
+| ``CartEmptyError`` | 409 ``cart_empty`` + ``cart`` (#12) |
+| ``CartHasUnavailableError`` | 409 ``cart_has_unavailable`` + ``cart`` |
+| ``CartChangedError`` | 409 ``cart_changed`` + ``cart`` |
+| ``IdempotencyKeyConflictError`` | 409 ``idempotency_key_conflict`` |
+| ``OrderTotalLimitError`` | 422 ``order_total_limit`` |
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.schemas.guest_menu import GuestCartOut
 
 
 class GuestError(Exception):
@@ -85,3 +96,37 @@ class CartLinesLimitError(GuestError):
 
 class CartCommentTooLongError(GuestError):
     """Комментарий после нормализации длиннее ``CartLimits.comment_max`` (ADR-10.5)."""
+
+
+# ---------------------------------------------------------------- отправка заказа (#12)
+
+
+class OrderCartError(GuestError):
+    """Заказ не создан из-за состояния корзины; ``cart`` — актуальная корзина для тела 409 (ADR-12.3).
+
+    Корзина содержит комментарии гостя, поэтому в аргументы (текст) исключения и в лог не попадает."""
+
+    def __init__(self, cart: GuestCartOut) -> None:
+        super().__init__()
+        self.cart = cart
+
+
+class CartEmptyError(OrderCartError):
+    """В корзине визита нет строк, в том числе когда её уже отправил другой телефон стола."""
+
+
+class CartHasUnavailableError(OrderCartError):
+    """Есть строки ``unavailable``/``not_in_menu``: частичный заказ не создаётся, строки не удаляются."""
+
+
+class CartChangedError(OrderCartError):
+    """``cart_version`` не совпала: гость видел другую корзину или сумму (INT-3, ADR-12.2)."""
+
+
+class IdempotencyKeyConflictError(GuestError):
+    """Ключ занят заказом другого визита этого заведения (ADR-12.1). Данных чужого заказа не несёт."""
+
+
+class OrderTotalLimitError(GuestError):
+    """Сумма заказа или строки больше ``MONEY_MAX`` (``NUMERIC(10,2)``). Корзины нет: её нельзя
+    сериализовать (ADR-12.5)."""

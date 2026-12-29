@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from sqlalchemy import make_url
 from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.db.session import SERVER_SETTINGS, UNPARSABLE_URL_TEXT, Database, _mask_ip_literals, _url_secrets
@@ -434,3 +435,17 @@ def test_describe_error_with_password_only_masks_password_and_ip_literals() -> N
     assert _url_secrets(make_url(url)).tokens == ()
     db = _database(url)
     assert db.describe_error(OSError("bad only-pw at 192.0.2.7 for user x")) == "OSError: bad *** at *** for user x"
+
+
+def test_engine_hides_sql_parameters_in_error_text() -> None:
+    """#12 (NFR-3 spec): ошибка БД в середине ``INSERT`` попадает в лог через ``describe_error`` — без комментария
+    гостя и ключа идемпотентности из параметров запроса."""
+    db = _database()
+    error = DBAPIError.instance(
+        "INSERT INTO order_items (comment) VALUES ($1)",
+        ("секретный комментарий",),
+        OSError("connection lost"),
+        Exception,
+        hide_parameters=db.engine.sync_engine.hide_parameters,
+    )
+    assert "секретный комментарий" not in db.describe_error(error)

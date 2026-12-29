@@ -1,16 +1,16 @@
 """Отправка заказа гостем ``POST /api/guest/v1/orders`` (#12, ADR-12.1…12.7; ТЗ FR-6, INT-3, NFR-3).
 
-СТАБ: роутер НЕ подключён в ``create_app`` — это делает developer вместе с реализацией.
-
 Маршрут — на ``GuestRoute`` (#9): ``Cache-Control: no-store`` и 503 ``try_again`` при недоступной БД (клиент
 повторяет с тем же ``idempotency_key``). Гость — только из ``CurrentGuest``. Порядок отказов: 401 сессии →
 429 ``rate_limited`` → 422 тела (битый JSON — 422 раньше всех) → доменные ошибки сервиса.
 Это единственный импортёр ``app.guest.orders``
-(``tests/test_import_boundaries.py``): заказ уходит только по кнопке гостя.
+(``tests/test_import_boundaries.py``): заказ уходит только по кнопке гостя. Роутер подключён в ``create_app``
+(``app.include_router(guest_orders.router)``).
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from typing import Annotated, Final
 
@@ -18,22 +18,26 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel
 
 from app.api.deps import SessionDep, get_rate_limiter
-from app.api.errors import ApiErrorBody, ApiErrorDetail, ErrorCode
-from app.api.guest import GuestRoute
+from app.api.errors import ApiErrorBody, ApiErrorDetail, ErrorCode, api_error
+from app.api.guest import NO_STORE_HEADERS, GuestRoute
 from app.api.guest_auth import CurrentGuest
-from app.core.ratelimit import RateLimiter
-from app.guest import orders  # noqa: F401 — стаб: сервис вызывает submit_order (developer уберёт noqa)
+from app.api.rate_limits import check_rate_limit
+from app.core.ratelimit import RateLimiter, rate_key
+from app.guest import orders
 from app.guest.errors import (
     CartChangedError,
     CartEmptyError,
     CartHasUnavailableError,
     GuestError,
     IdempotencyKeyConflictError,
+    OrderCartError,
     OrderTotalLimitError,
     VisitClosedError,
 )
 from app.schemas.guest_menu import GuestCartOut
 from app.schemas.guest_orders import GuestOrderOut, OrderSubmitRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/guest/v1", tags=["guest"], route_class=GuestRoute)
 
@@ -70,14 +74,28 @@ async def enforce_order_rate_limit(guest: CurrentGuest, limiter: RateLimiterDep)
     str(guest.tenant_id), str(guest.table_id)), limit=guest.cart_limits.rate_limit_per_min,
     window=ORDER_RATE_WINDOW, log_message=…)`` — отдельный от корзины счётчик, 0 — без лимита, fail-open.
     Выполняется после сессии и до валидации тела."""
-    raise NotImplementedError
+    await check_rate_limit(
+        limiter,
+        rate_key(ORDER_RATE_SCOPE, "table", str(guest.tenant_id), str(guest.table_id)),
+        limit=guest.cart_limits.rate_limit_per_min,
+        window=ORDER_RATE_WINDOW,
+        log_message="Лимит отправки заказов со стола не проверен, отправка без лимита",
+    )
 
 
 def order_error(exc: GuestError) -> HTTPException:
     """``DOMAIN_ERRORS`` → ``HTTPException`` с ``{"code": …}`` и ``NO_STORE_HEADERS``; для ``OrderCartError`` —
     ещё ``"cart": exc.cart.model_dump(mode="json")``. INFO только с кодом: корзина содержит комментарии гостя.
     Исключение вне таблицы пробрасывается (500)."""
-    raise NotImplementedError
+    mapped = DOMAIN_ERRORS.get(type(exc))
+    if mapped is None:
+        raise exc
+    status_code, code = mapped
+    logger.info("Отправка заказа отклонена", extra={"code": code.value})
+    if isinstance(exc, OrderCartError):
+        detail = {"code": code.value, "cart": exc.cart.model_dump(mode="json")}
+        return HTTPException(status_code, detail=detail, headers=dict(NO_STORE_HEADERS))
+    return api_error(status_code, code, NO_STORE_HEADERS)
 
 
 @router.post(
@@ -109,8 +127,19 @@ async def submit_order(
     response: Response,
 ) -> GuestOrderOut:
     """``orders.submit_order(session, guest, idempotency_key=…, cart_version=…)``; ``created = False`` →
-    ``response.status_code = 200``; ``GuestError`` → ``order_error``."""
-    raise NotImplementedError
+    ``response.status_code = 200``; ``GuestError`` → ``order_error``. К возврату сервиса заказ зафиксирован;
+    в лог — только его UUID."""
+    try:
+        result = await orders.submit_order(
+            session, guest, idempotency_key=body.idempotency_key, cart_version=body.cart_version
+        )
+    except GuestError as exc:
+        raise order_error(exc) from None
+    if result.created:
+        logger.info("Заказ гостя создан", extra={"order_id": str(result.order.id)})
+    else:
+        response.status_code = status.HTTP_200_OK
+    return result.order
 
 
 __all__ = ["DOMAIN_ERRORS", "CartErrorDetail", "OrderConflictBody", "router"]

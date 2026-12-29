@@ -2,7 +2,8 @@
 
 Корзина — строки ``cart_items`` открытого визита; она общая для всех устройств стола и функций ИИ #11.
 Модуль пишет только ``cart_items`` (и ``visits.last_activity_at`` через ``touch_visit``): функции отправки
-заказа здесь нет, импорт ``app.models.order`` запрещён (``tests/test_import_boundaries.py``).
+заказа здесь нет (она в ``app.guest.orders``, #12), импорт ``app.models.order`` запрещён
+(``tests/test_import_boundaries.py``).
 
 Мутация — одна транзакция (DEC-007, коммитит сервис):
 
@@ -12,6 +13,10 @@
 3. ``visits.touch_visit`` (автозакрытие #23);
 4. ``_load_cart`` — корзина в той же транзакции, затем ``COMMIT``.
 
+Строки читает ``load_cart_lines`` (сырые ``CartLine``), ответ собирает ``build_cart``; ``version`` — отпечаток
+корзины, по которому отправка заказа узнаёт, какую сумму видел гость (#12, ADR-12.2). Общий код чтения,
+версии и удаления строк использует ``app.guest.orders``, а не наоборот.
+
 Итоги считаются по текущему меню и тарифу стола; ``price_at_add``/``price_tier`` обновляются при
 добавлении и любой правке строки гостем (ADR-10.2). Внутри транзакции — только короткие запросы,
 без вызовов ИИ и внешних систем (риск R-2 arch).
@@ -19,9 +24,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final
 
@@ -47,10 +55,33 @@ from app.models.enums import DEFAULT_PRICE_TIER, VisitStatus
 from app.models.menu import Category, MenuItem, MenuItemMeta, MenuItemPrice
 from app.models.visit import CartItem, Visit
 from app.schemas.guest_menu import CartLineStatus, GuestCartLineOut, GuestCartOut
+from app.schemas.money import format_money
 
 # Символы, которые удаляются из комментария: управляющие (Cc) и форматирующие, в том числе bidi (Cf).
 _REMOVED_CATEGORIES: Final = frozenset({"Cc", "Cf"})
 _ZERO: Final = Decimal("0.00")
+# Длина версии корзины: первые 128 бит sha256 в hex (ADR-12.2).
+CART_VERSION_LENGTH: Final = 32
+
+
+@dataclass(frozen=True, slots=True)
+class CartLine:
+    """Сырая строка корзины с текущей ценой. Деньги не ограничены ``MONEY_MAX``: после роста цены сумма
+    строки может не помещаться в ``NUMERIC(10,2)`` (ADR-12.5)."""
+
+    id: uuid.UUID
+    menu_item_id: uuid.UUID
+    pos_name: str  # кассовое название — снимок для order_items.name_snapshot
+    name: str  # на языке гостя, запасное — pos_name
+    qty: int
+    comment: str
+    status: CartLineStatus
+    unit_price: Decimal | None  # None при not_in_menu
+    price_at_add: Decimal
+
+    @property
+    def line_total(self) -> Decimal | None:
+        return None if self.unit_price is None else self.unit_price * self.qty
 
 
 def normalize_comment(raw: str) -> str:
@@ -230,16 +261,17 @@ async def clear_cart(session: AsyncSession, ctx: GuestContext) -> GuestCartOut:
     """Удаление всех строк визита под ``lock_open_visit``; ответ — пустая корзина."""
 
     async def mutate() -> None:
-        await session.execute(delete(CartItem).where(*_visit_lines(ctx)))
+        await delete_visit_lines(session, ctx)
 
     return await _mutate(session, ctx, mutate)
 
 
-async def _load_cart(session: AsyncSession, ctx: GuestContext) -> GuestCartOut:
+async def load_cart_lines(session: AsyncSession, ctx: GuestContext) -> list[CartLine]:
     """Один SELECT: ``cart_items`` ⟕ ``menu_items`` ⟕ ``categories`` ⟕ цена по тарифу ⟕ цена ``default``
     ⟕ ``menu_item_meta`` по ``(tenant_id, visit_id)``, ``ORDER BY created_at, id``. Статус строки:
-    невидима или без цены — ``not_in_menu``, стоп-лист — ``unavailable``, иначе ``ok``; ``price_changed =
-    unit_price != price_at_add``; ``total``/``item_count`` — по строкам ``ok``."""
+    невидима или без цены — ``not_in_menu``, стоп-лист — ``unavailable``, иначе ``ok``.
+
+    Отправка заказа (#12) берёт из этих строк и версию, и сумму, и цены заказа (ADR-12.4)."""
     p_tier = aliased(MenuItemPrice, name="p_tier")
     p_default = aliased(MenuItemPrice, name="p_default")
     statement = (
@@ -282,42 +314,108 @@ async def _load_cart(session: AsyncSession, ctx: GuestContext) -> GuestCartOut:
         .where(*_visit_lines(ctx))
         .order_by(CartItem.created_at, CartItem.id)
     )
-    lines: list[GuestCartLineOut] = []
-    total = _ZERO
-    item_count = 0
+    lines: list[CartLine] = []
     for row in (await session.execute(statement)).all():
-        unit_price: Decimal | None = None
-        line_total: Decimal | None = None
         if row.is_hidden or row.price is None:
-            status = CartLineStatus.NOT_IN_MENU
+            status, unit_price = CartLineStatus.NOT_IN_MENU, None
         else:
             status = CartLineStatus.OK if row.is_available else CartLineStatus.UNAVAILABLE
             unit_price = row.price
-            line_total = row.price * row.qty
-        if status is CartLineStatus.OK and line_total is not None:
-            total += line_total
-            item_count += row.qty
-        name = menu.localized_text(ctx.lang, row.name_az, row.name_ru, fallback_other=False) or row.pos_name
         lines.append(
-            GuestCartLineOut(
+            CartLine(
                 id=row.id,
                 menu_item_id=row.menu_item_id,
-                name=name,
+                pos_name=row.pos_name,
+                name=menu.localized_text(ctx.lang, row.name_az, row.name_ru, fallback_other=False) or row.pos_name,
                 qty=row.qty,
                 comment=row.comment,
                 status=status,
                 unit_price=unit_price,
-                line_total=line_total,
-                price_changed=unit_price is not None and unit_price != row.price_at_add,
+                price_at_add=row.price_at_add,
             )
         )
+    return lines
+
+
+def cart_total(lines: Sequence[CartLine]) -> Decimal:
+    """Сумма строк ``ok`` без ограничения ``MONEY_MAX``: предел суммы заказа проверяет ``orders`` (ADR-12.5)."""
+    return sum((line.line_total for line in _ok_lines(lines) if line.line_total is not None), _ZERO)
+
+
+def cart_item_count(lines: Sequence[CartLine]) -> int:
+    """Сумма ``qty`` строк ``ok``."""
+    return sum(line.qty for line in _ok_lines(lines))
+
+
+def cart_version(currency: str, lines: Sequence[CartLine]) -> str:
+    """Отпечаток состава и цен корзины (ADR-12.2): 32 hex-символа sha256. Не секрет и не подпись.
+
+    Входят валюта и у каждой строки ``id``, позиция, ``qty``, комментарий, статус и текущая цена; порядок
+    строк не важен. Имени нет (у телефонов одного стола разный язык), ``price_changed`` тоже: сумму он не
+    меняет. Новое поле корзины, влияющее на сумму или состав, обязано войти в версию (DEC-021)."""
+    payload = {
+        "currency": currency,
+        "lines": [
+            [
+                str(line.id),
+                str(line.menu_item_id),
+                line.qty,
+                line.comment,
+                line.status.value,
+                None if line.unit_price is None else format_money(line.unit_price),
+            ]
+            for line in sorted(lines, key=lambda line: line.id)
+        ],
+    }
+    raw = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()[:CART_VERSION_LENGTH]
+
+
+def build_cart(currency: str, lines: Sequence[CartLine]) -> GuestCartOut:
+    """Корзина для ответа из сырых строк: ``total``/``item_count`` — по строкам ``ok``, ``price_changed =
+    unit_price != price_at_add``, ``version`` — ``cart_version``. Сумма больше ``MONEY_MAX`` не
+    сериализуется (DEC-020)."""
     return GuestCartOut(
-        currency=ctx.currency,
-        lines=lines,
-        total=total,
-        item_count=item_count,
-        has_unavailable=any(line.status is not CartLineStatus.OK for line in lines),
+        version=cart_version(currency, lines),
+        currency=currency,
+        lines=[
+            GuestCartLineOut(
+                id=line.id,
+                menu_item_id=line.menu_item_id,
+                name=line.name,
+                qty=line.qty,
+                comment=line.comment,
+                status=line.status,
+                unit_price=line.unit_price,
+                line_total=line.line_total,
+                price_changed=line.unit_price is not None and line.unit_price != line.price_at_add,
+            )
+            for line in lines
+        ],
+        total=cart_total(lines),
+        item_count=cart_item_count(lines),
+        has_unavailable=has_unavailable(lines),
     )
+
+
+def has_unavailable(lines: Sequence[CartLine]) -> bool:
+    """Есть строки ``unavailable``/``not_in_menu``: заказ с ними не отправится."""
+    return any(line.status is not CartLineStatus.OK for line in lines)
+
+
+async def delete_visit_lines(session: AsyncSession, ctx: GuestContext) -> None:
+    """Удаление всех строк корзины визита (``clear_cart``, отправка заказа #12). Вызывается под
+    ``lock_open_visit``; коммитит вызывающий."""
+    await session.execute(delete(CartItem).where(*_visit_lines(ctx)))
+
+
+async def _load_cart(session: AsyncSession, ctx: GuestContext) -> GuestCartOut:
+    """Корзина визита одним SELECT: ``load_cart_lines`` → ``build_cart``."""
+    return build_cart(ctx.currency, await load_cart_lines(session, ctx))
+
+
+def _ok_lines(lines: Sequence[CartLine]) -> Iterator[CartLine]:
+    return (line for line in lines if line.status is CartLineStatus.OK)
 
 
 def _visit_lines(ctx: GuestContext) -> tuple[Any, ...]:
@@ -369,10 +467,19 @@ async def _mutate(session: AsyncSession, ctx: GuestContext, change: Callable[[],
 
 
 __all__ = [
+    "CART_VERSION_LENGTH",
     "CartLimits",
+    "CartLine",
     "add_item",
+    "build_cart",
+    "cart_item_count",
+    "cart_total",
+    "cart_version",
     "clear_cart",
+    "delete_visit_lines",
     "get_cart",
+    "has_unavailable",
+    "load_cart_lines",
     "lock_open_visit",
     "normalize_comment",
     "remove_line",

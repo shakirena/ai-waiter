@@ -167,7 +167,9 @@ def test_cart_line_prices_match_status() -> None:
     line = GuestCartLineOut(
         **base, status=CartLineStatus.OK, unit_price=Decimal("4.5"), line_total=Decimal("9"), price_changed=True
     )
-    cart = GuestCartOut(currency="AZN", lines=[line], total=Decimal("9"), item_count=2, has_unavailable=False)
+    cart = GuestCartOut(
+        version="v1", currency="AZN", lines=[line], total=Decimal("9"), item_count=2, has_unavailable=False
+    )
     dumped = cart.model_dump(mode="json")
     assert dumped["total"] == "9.00"
     assert dumped["lines"][0]["unit_price"] == "4.50" and dumped["lines"][0]["line_total"] == "9.00"

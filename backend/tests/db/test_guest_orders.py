@@ -1,4 +1,8 @@
-"""Отправка заказа на настоящем PostgreSQL (#103…#112; ADR-12.1…12.5; spec AC-1…AC-10, E-1…E-31).
+"""Отправка заказа на настоящем PostgreSQL (#103…#112; ADR-12.1…12.5; spec AC-1…AC-10).
+
+Граничные случаи: E-3 (правка до отправки), E-5…E-7, E-9…E-11, E-13…E-18, E-20, E-21, E-23…E-25, E-27, E-29…E-31.
+E-1, E-2, E-8, E-12, E-22 и пересечения E-3, E-6 — ``test_guest_orders_races.py``; E-4 (обрыв на ``COMMIT``) —
+``test_guest_orders_commit_loss.py``; E-26, E-28 — ``tests/test_guest_orders_api.py`` без БД.
 
 Сценарии AC — через HTTP: приложение с ``get_session``, подменённым на сессию теста, вход по QR; остальное —
 вызовы ``app.guest.orders``. Сервис коммитит сам (DEC-007): в ``db_session`` commit фиксирует SAVEPOINT, ошибка
@@ -38,10 +42,13 @@ from app.guest.errors import (
 from app.guest.limits import CartLimits
 from app.guest.orders import SubmitResult
 from app.main import create_app
-from app.models.enums import OrderStatus, VisitClosedBy
+from app.menu_sync.service import apply_menu_snapshot, record_rejected_run
+from app.menu_sync.snapshot import MenuSnapshot
+from app.models.enums import MenuSyncSource, MenuSyncStatus, OrderStatus, VisitClosedBy
 from app.models.menu import Category, MenuItem, MenuItemPrice
+from app.models.menu_sync import MenuSyncRun
 from app.models.order import Order, OrderEvent, OrderItem
-from app.models.tenant import Tenant
+from app.models.tenant import Table, Tenant
 from app.models.visit import CartItem, Visit
 from app.schemas.guest_menu import CartLineStatus
 from tests.conftest import make_settings
@@ -515,6 +522,169 @@ async def test_http_other_language_sees_same_version_and_order(http: Callable[..
     assert repeated["id"] == created["id"]
     assert [x["name"] for x in created["items"]] == ["Шашлык", "Чай"]
     assert [x["name"] for x in repeated["items"]] == ["Şaşlıq", "Cay"]
+
+
+async def test_http_old_key_with_current_version(
+    http: Callable[..., AsyncClient], db_session: AsyncSession, venue: Venue
+) -> None:
+    """E-5 (#104): ответ 201 потерян, гость добавил чай и отправил новую корзину (её актуальная версия) со старым
+    ключом — 200 со старым заказом, чай остаётся в корзине; с новым ключом чай уходит дозаказом."""
+    phone = await Phone.enter(http(), venue.token)
+    key = uuid.uuid4()
+    created = await phone.submit(key, (await phone.add(venue.soup))["version"])
+    shown = await phone.add(venue.tea)
+    before = await _state(db_session, venue.ctx)
+
+    repeated = await phone.submit(key, shown["version"])
+
+    assert (repeated.status_code, repeated.json()) == (200, created.json())
+    assert await _state(db_session, venue.ctx) == before
+    assert await phone.cart() == shown and [x["name"] for x in shown["lines"]] == ["Чай"]
+
+    reorder = await phone.submit(uuid.uuid4(), shown["version"])
+    assert (reorder.status_code, [x["name"] for x in reorder.json()["items"]]) == (201, ["Чай"])
+    assert len(await _orders(db_session, venue.ctx.tenant_id)) == 2
+
+
+async def test_http_table_moved_to_other_tier(
+    http: Callable[..., AsyncClient], db_session: AsyncSession, venue: Venue
+) -> None:
+    """E-13 (#105): тариф стола изменён в ``tables`` после показа итога — сессия гостя видит его сразу: 409
+    ``cart_changed`` с ценой нового тарифа, затем заказ с новым ``price_tier``. Цена чая у тарифов одна — смена
+    тарифа обратно подтверждения не требует."""
+    phone = await Phone.enter(http(), venue.token)
+    shown = await phone.add(venue.kebab)
+    assert shown["total"] == "10.00"
+
+    async def move(tier: str) -> None:
+        await db_session.execute(update(Table).where(Table.id == venue.ctx.table_id).values(price_tier=tier))
+        await db_session.commit()
+
+    await move("default")
+    before = await _state(db_session, venue.ctx)
+    key = uuid.uuid4()
+    refused = await phone.submit(key, shown["version"])
+    detail = refused.json()["detail"]
+    assert (refused.status_code, detail["code"], detail["cart"]["total"]) == (409, "cart_changed", "8.00")
+    assert await _state(db_session, venue.ctx) == before and before[0] == []
+    confirmed = await phone.submit(key, detail["cart"]["version"])
+    assert (confirmed.status_code, confirmed.json()["total"]) == (201, "8.00")
+
+    tea = await phone.add(venue.tea)
+    await move("vip")
+    assert (await phone.submit(uuid.uuid4(), tea["version"])).status_code == 201
+    assert [(row.price_tier, row.total) for row in await _orders(db_session, venue.ctx.tenant_id)] == [
+        ("default", Decimal("8.00")),
+        ("vip", Decimal("2.00")),
+    ]
+
+
+async def test_http_same_key_after_rate_limit(
+    http: Callable[..., AsyncClient], db_session: AsyncSession, venue: Venue
+) -> None:
+    """E-29 (#111): повторы исчерпали лимит — 429 и на прежний ключ; по истечении ``Retry-After`` тот же ключ
+    возвращает тот же заказ."""
+    await db_session.execute(
+        update(Tenant).where(Tenant.id == venue.ctx.tenant_id).values(settings={"cart": {"rate_limit_per_min": 2}})
+    )
+    await db_session.commit()
+    now = [1000.0]
+    phone = await Phone.enter(http(limiter=InMemoryRateLimiter(clock=lambda: now[0])), venue.token)
+    key, version = uuid.uuid4(), (await phone.add(venue.soup))["version"]
+    created, repeated, limited = [await phone.submit(key, version) for _ in range(3)]
+    assert (created.status_code, repeated.status_code, limited.status_code) == (201, 200, 429)
+
+    now[0] += int(limited.headers["retry-after"])
+    after = await phone.submit(key, version)
+
+    assert (after.status_code, after.json()) == (200, created.json())
+    assert len(await _orders(db_session, venue.ctx.tenant_id)) == 1
+
+
+# ================================================================ устаревшее меню (ТЗ INT-4)
+
+
+async def test_stale_menu_order_uses_last_snapshot(
+    http: Callable[..., AsyncClient], db_session: AsyncSession, venue: Venue
+) -> None:
+    """E-31 (#103, INT-4): последний применённый снимок коннектора — месячной давности, вчерашний отклонён целиком
+    (чужая валюта, другая цена). Заказ принимается — 201 с ценами последнего применённого снимка."""
+    tenant_id = venue.ctx.tenant_id
+    rows = (
+        await db_session.execute(
+            select(MenuItem.id, MenuItem.external_id, MenuItem.pos_name, Category.external_id.label("category"))
+            .join(Category, Category.id == MenuItem.category_id)
+            .where(MenuItem.tenant_id == tenant_id)
+        )
+    ).all()
+
+    def snapshot(soup_price: str, currency: str) -> MenuSnapshot:
+        prices = {
+            venue.kebab: {"default": "8.00", "vip": "11.00"},
+            venue.tea: {"default": "2.00"},
+            venue.soup: {"default": soup_price},
+            venue.dolma: {"default": "6.00"},
+        }
+        items = [
+            {
+                "external_id": row.external_id,
+                "category_external_id": row.category,
+                "name": row.pos_name,
+                "prices": prices[row.id],
+                "currency": currency,
+            }
+            for row in rows
+        ]
+        categories = [{"external_id": rows[0].category, "name": "Esas"}]
+        return MenuSnapshot.model_validate({"categories": categories, "items": items})
+
+    source = MenuSyncSource.CONNECTOR
+    applied = await apply_menu_snapshot(
+        db_session, tenant_id=tenant_id, snapshot=snapshot("4.80", "AZN"), source=source
+    )
+    month_ago, yesterday = (datetime.now(UTC) - timedelta(days=days) for days in (30, 1))
+    await db_session.execute(
+        update(MenuSyncRun)
+        .where(MenuSyncRun.id == applied.run_id)
+        .values(started_at=month_ago, finished_at=month_ago, created_at=month_ago)
+    )
+    for model in (Category, MenuItem):
+        await db_session.execute(update(model).where(model.tenant_id == tenant_id).values(synced_at=month_ago))
+    await db_session.commit()
+
+    rejected = await apply_menu_snapshot(
+        db_session, tenant_id=tenant_id, snapshot=snapshot("9.99", "USD"), source=source
+    )
+    await db_session.rollback()  # как вызывающий синхронизацию: отклонённый снимок только журналируется
+    run_id = await record_rejected_run(
+        db_session, tenant_id=tenant_id, source=source, source_ref=None, issues=rejected.issues, started_at=yesterday
+    )
+    await db_session.execute(update(MenuSyncRun).where(MenuSyncRun.id == run_id).values(finished_at=yesterday))
+    await db_session.commit()
+    journal = await db_session.execute(
+        select(MenuSyncRun.status, MenuSyncRun.finished_at)
+        .where(MenuSyncRun.tenant_id == tenant_id)
+        .order_by(MenuSyncRun.finished_at)
+    )
+    assert [tuple(row) for row in journal.all()] == [
+        (MenuSyncStatus.APPLIED, month_ago),
+        (MenuSyncStatus.REJECTED, yesterday),
+    ]
+
+    phone = await Phone.enter(http(), venue.token)
+    await phone.add(venue.soup, 2)
+    shown = await phone.add(venue.kebab)
+    response = await phone.submit(uuid.uuid4(), shown["version"])
+
+    assert response.status_code == 201
+    body = response.json()
+    assert (body["total"], [x["unit_price"] for x in body["items"]]) == ("20.60", ["4.80", "11.00"])
+    [order] = await _orders(db_session, tenant_id)
+    assert order.total == Decimal("20.60")
+    assert await _order_items(db_session, order.id) == [
+        ("Sorba", 2, Decimal("4.80"), ""),
+        ("Kabab", 1, Decimal("11.00"), ""),
+    ]
 
 
 # ================================================================ повтор ключа (#104)

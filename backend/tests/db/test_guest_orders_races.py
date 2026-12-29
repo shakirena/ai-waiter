@@ -21,13 +21,14 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.api.deps import get_session
 from app.api.guest_auth import GUEST_COOKIE_NAME
 from app.core.scheduler import TaskRegistry
+from app.db.session import SERVER_SETTINGS, Database
 from app.guest import cart, orders, visits
 from app.guest.context import GuestContext
 from app.guest.errors import (
@@ -227,7 +228,75 @@ async def _cart_items(engine: AsyncEngine, ctx: GuestContext) -> list[tuple[uuid
         return [(row.menu_item_id, row.qty) for row in (await session.execute(statement)).all()]
 
 
+class HttpGuest:
+    """Гость поверх ``create_app`` с настоящим ``Database``: у каждого запроса своё соединение из пула."""
+
+    def __init__(self, client: AsyncClient, cookie: dict[str, str]) -> None:
+        self._client, self._cookie = client, cookie
+
+    async def add(self, item_id: uuid.UUID) -> Any:
+        body = {"menu_item_id": str(item_id)}
+        response = await self._client.post("/api/guest/v1/cart/items", json=body, headers=self._cookie)
+        assert response.status_code == 200
+        return response.json()
+
+    async def submit(self, key: uuid.UUID, version: str) -> Response:
+        body = {"idempotency_key": str(key), "cart_version": version}
+        return await self._client.post("/api/guest/v1/orders", json=body, headers=self._cookie)
+
+
+@asynccontextmanager
+async def _http_guest(venue: Venue) -> AsyncIterator[HttpGuest]:
+    settings = make_settings(database_url=venue.engine.url.render_as_string(hide_password=False))
+    database = Database(settings)
+    application = create_app(settings, registry=TaskRegistry())
+    application.state.container = make_fake_container(settings, database=database)  # type: ignore[arg-type]
+    try:
+        async with AsyncClient(transport=ASGITransport(app=application), base_url="http://t") as client:
+            entered = await client.post("/api/guest/v1/entry", json={"token": venue.token, "lang": "ru"})
+            assert entered.status_code == 200
+            yield HttpGuest(client, {"Cookie": f"{GUEST_COOKIE_NAME}={entered.cookies[GUEST_COOKIE_NAME]}"})
+    finally:
+        await database.stop()
+
+
+async def _wait_app_blocked(engine: AsyncEngine, count: int) -> None:
+    """Дождаться, что ``count`` соединений приложения ждут блокировку (движок теста имени приложения не задаёт)."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+        "AND application_name = :name AND cardinality(pg_blocking_pids(pid)) > 0"
+    )
+    deadline = time.monotonic() + WAIT_TIMEOUT
+    async with engine.connect() as connection:
+        while time.monotonic() < deadline:
+            if await connection.scalar(waiting, {"name": SERVER_SETTINGS["application_name"]}) == count:
+                return
+            await connection.rollback()  # снимок pg_stat_activity живёт до конца транзакции
+            await asyncio.sleep(0.01)
+    raise AssertionError("запросы приложения не дошли до блокировки визита")
+
+
 # ================================================================ двойное нажатие и два телефона
+
+
+async def test_http_double_tap(venue: Venue) -> None:
+    """E-1 (#104) через HTTP: два запроса с одним ключом на разных соединениях пула оба ждут блокировку визита —
+    ответы 201 и 200 с одним и тем же заказом."""
+    engine, key = venue.engine, uuid.uuid4()
+    async with _http_guest(venue) as guest, asyncio.TaskGroup() as group, _holding(engine) as holder:
+        version = (await guest.add(venue.soup))["version"]
+        await cart.lock_open_visit(holder, venue.ctx)
+        taps = [group.create_task(guest.submit(key, version)) for _ in range(2)]
+        await _wait_app_blocked(engine, 2)
+        await holder.rollback()
+        responses = [await asyncio.wait_for(tap, WAIT_TIMEOUT) for tap in taps]
+
+    assert sorted(response.status_code for response in responses) == [200, 201]
+    assert responses[0].json() == responses[1].json()
+    order_id = uuid.UUID(responses[0].json()["id"])
+    assert await _order_rows(engine) == [(order_id, venue.ctx.visit_id, key, Decimal("4.50"))]
+    assert await _counts(engine) == (1, 1, 1)
+    assert await _cart_items(engine, venue.ctx) == []
 
 
 async def test_same_key_in_parallel_creates_one_order(venue: Venue) -> None:
@@ -365,6 +434,26 @@ async def test_close_before_submit(venue: Venue) -> None:
         closed, refused = await close.outcome(), await submit.outcome()
 
     assert closed is True and isinstance(refused, VisitClosedError)
+    assert await _counts(engine) == (0, 0, 0)
+    assert await _cart_items(engine, ctx) == [(venue.soup, 1)]
+
+
+async def test_http_visit_closed_after_session_check(venue: Venue) -> None:
+    """E-6 (#103) через HTTP: сессия проверена при открытом визите, но закрытие встало в очередь на блокировку
+    раньше отправки — 401 ``visit_closed`` даёт проверка под блокировкой; заказа нет, корзина цела."""
+    engine, ctx = venue.engine, venue.ctx
+    async with _http_guest(venue) as guest, _race(engine) as race, _holding(engine) as holder:
+        version = (await guest.add(venue.soup))["version"]
+        await cart.lock_open_visit(holder, ctx)
+        close = await race.start_blocked(_close(ctx))
+        submit = race.group.create_task(guest.submit(uuid.uuid4(), version))
+        await _wait_app_blocked(engine, 1)  # запрос прошёл проверку сессии и дошёл до блокировки
+        await holder.rollback()
+        assert await close.outcome() is True
+        response = await asyncio.wait_for(submit, WAIT_TIMEOUT)
+
+    assert (response.status_code, response.json()) == (401, {"detail": {"code": "visit_closed"}})
+    assert response.headers["cache-control"] == "no-store"
     assert await _counts(engine) == (0, 0, 0)
     assert await _cart_items(engine, ctx) == [(venue.soup, 1)]
 

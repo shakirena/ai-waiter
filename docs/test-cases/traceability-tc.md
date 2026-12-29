@@ -1,6 +1,6 @@
 # Test Case Traceability Matrix
 
-Обновлено: 2026-12-16. Feature #6 «Каркас проекта» (stories #37–#45, прогон 2026-10-02), feature #7 «Модель данных v1 и миграции Alembic» (stories #48–#54, #56, прогон 2026-10-12, финальный прогон G5 2026-10-13), feature #8 «Импорт меню из CSV/XLSX» (stories #61–#67, прогон 2026-10-19), защита от демо-данных (story #60, прогон 2026-10-28; story #71, прогон 2026-10-29) маскирование `DATABASE_URL` в `describe_error` (story #73, прогон 2026-11-04) feature #9 «Вход гостя по QR-токену, визит, язык» (stories #75–#86, прогон 2026-11-15) и feature #10 «API меню и корзины для гостя» (stories #88–#101, прогон 2026-12-16). Столбец «Авто» — где тест выполняется автоматически (для #7 и #8 пути относительно `backend/tests/`, `db/` — тесты с маркером `db`, нужен PostgreSQL); «Прогон» — результат на дату прогона.
+Обновлено: 2026-12-29. Feature #6 «Каркас проекта» (stories #37–#45, прогон 2026-10-02), feature #7 «Модель данных v1 и миграции Alembic» (stories #48–#54, #56, прогон 2026-10-12, финальный прогон G5 2026-10-13), feature #8 «Импорт меню из CSV/XLSX» (stories #61–#67, прогон 2026-10-19), защита от демо-данных (story #60, прогон 2026-10-28; story #71, прогон 2026-10-29) маскирование `DATABASE_URL` в `describe_error` (story #73, прогон 2026-11-04) feature #9 «Вход гостя по QR-токену, визит, язык» (stories #75–#86, прогон 2026-11-15) и feature #10 «API меню и корзины для гостя» (stories #88–#101, прогон 2026-12-16), feature #12 «Оформление заказа» (stories #103–#114, прогон 2026-12-29). Столбец «Авто» — где тест выполняется автоматически (для #7 и #8 пути относительно `backend/tests/`, `db/` — тесты с маркером `db`, нужен PostgreSQL); «Прогон» — результат на дату прогона.
 
 ## Feature #6 — Каркас проекта
 
@@ -507,3 +507,86 @@
 - #7/#8 → #10: модель меню (TC-50-*) и синхронизация (TC-61-*…TC-67-*) — источник цен, `is_hidden`, `is_available`: TC-88-001, TC-91-001, TC-95-001, TC-88-009
 - #41 → #10: клиент API (TC-41-005) расширен функциями меню и корзины — TC-101-001…TC-101-003
 - #10 → #11/#12/#13: сервисы `list_menu`, `get_dish`, `search_menu`, `cart.*` (TC-100-*, TC-90-*…TC-97-*) — функции ИИ #11; `lock_open_visit` и статусы строк (TC-90-004, TC-96-001) — оформление заказа #12; клиент API (TC-101-*) и живое обновление корзины (DEC-019) — экран #13
+
+## Feature #12 — Оформление заказа: идемпотентность и перепроверка цены
+
+Прогон 2026-12-29 (G5, ветка `feature/12-place-order`): backend без БД — 1943 passed, 14 xfailed (TC-103-004, #117); backend `-m db` (PostgreSQL) — 442 passed; frontend — 170 passed. Backend-пути — относительно `backend/tests/`, frontend — `frontend/src/`. «(G5)» — тест дописан в G5. Шаги и ожидаемые результаты — в `docs/test-cases/feature-12-place-order.md`.
+
+| TC ID | Title | Feature | AC | Priority | E2E Automated | Авто (unit/static) | Прогон |
+|-------|-------|---------|-----|----------|---------------|--------------------|--------|
+| TC-103-001 | Отправка корзины визита заказом официанту | #103 | AC-1; FR-1, NFR-2, NFR-3, ADR-12.4 | Critical | No | db/test_guest_orders.py::test_ac1_submit_creates_order_from_cart; test_guest_orders_api.py::test_created_order_is_201 | PASS |
+| TC-103-002 | Поле version в корзине: обязательное, есть и у пустой корзины | #103 | FR-1, ADR-12.2 | High | No | test_guest_cart_version.py::test_version_is_required_in_schema, ::test_build_cart_totals_and_version, ::test_empty_cart_has_version_and_zero_total, ::test_version_is_short_hex_accepted_by_request_schema; db/test_guest_orders.py::test_ac1_submit_creates_order_from_cart | PASS |
+| TC-103-003 | Валидация тела: неверный ключ, нет версии, лишние поля — 422 | #103 | E-26, E-27 (длина версии); FR-1, NFR-2 | Critical | No | test_guest_orders_api.py::test_body_validation, ::test_only_json_body | PASS |
+| TC-103-004 | Тело, значение которого нельзя вернуть в JSON/UTF-8, — 422, а не 500 | #103 | E-26, E-27; security review #12 LOW-1 | Medium | No | test_guest_body_errors.py::test_unserializable_body_is_422 (xfail), ::test_unserializable_body_never_reaches_service (G5) | FAIL — известный дефект #117 |
+| TC-103-005 | Порядок отказов: 401 → 429 → 422; битый JSON — 422 раньше всех | #103 | Spec «Порядок проверок»; FR-1, FR-9 | High | No | test_guest_orders_api.py::test_order_of_checks_session_then_limit_then_body, ::test_malformed_json_is_422_before_limit, ::test_errors_without_cart, ::test_error_table_never_maps_to_session_codes, ::test_unknown_domain_error_is_reraised | PASS |
+| TC-103-006 | Всё или ничего: сбой после вставки заказа откатывает транзакцию | #103 | NFR-1; FR-1, ADR-12.4 | Critical | No | db/test_guest_orders.py::test_failure_after_insert_rolls_back_everything; db/test_guest_orders_races.py::test_failed_transaction_leaves_nothing_committed | PASS |
+| TC-103-007 | Отправка одновременно с закрытием визита: заказа в закрытом визите не бывает | #103 | E-6, E-8; NFR-1, ADR-12.4 | Critical | No | db/test_guest_orders_races.py::test_close_before_submit, ::test_submit_before_close; db/test_guest_orders.py::test_http_closed_visit; db/test_guest_orders_races.py::test_http_visit_closed_after_session_check (G5) | PASS |
+| TC-103-008 | Меню изменилось во время или после отправки — заказ по подтверждённой цене | #103 | E-12; D-2, FR-1, ADR-12.4 | Critical | No | db/test_guest_orders_races.py::test_price_sync_during_submit; db/test_guest_orders.py::test_order_keeps_prices_after_menu_change | PASS |
+| TC-103-009 | Правка корзины после отправки остаётся для дозаказа | #103 | E-3; FR-1, FR-7, NFR-1 | High | No | db/test_guest_orders_races.py::test_cart_edit_after_submit | PASS |
+| TC-103-010 | Сниженные лимиты корзины не мешают отправке | #103 | E-23; DEC-020 | Medium | No | db/test_guest_orders.py::test_lowered_limits_do_not_block_order | PASS |
+| TC-103-011 | Позиция с ценой 0.00 | #103 | E-30 | Low | No | db/test_guest_orders.py::test_zero_price_order | PASS |
+| TC-103-012 | Меню давно не обновлялось — заказ принимается по последнему снимку | #103 | E-31; D-2, ТЗ INT-4 | High | No | db/test_guest_orders.py::test_stale_menu_order_uses_last_snapshot (G5) | PASS |
+| TC-103-013 | Строки одного блюда с разными комментариями; корзина соседнего стола не тронута | #103 | FR-1, D-1, NFR-2 | Medium | No | db/test_guest_orders.py::test_same_dish_with_different_comments, ::test_only_own_visit_cart_is_cleared | PASS |
+| TC-103-014 | Число SQL-запросов не зависит от числа строк | #103 | NFR-4 | Medium | No | db/test_guest_orders.py::test_query_count_does_not_depend_on_lines | PASS |
+| TC-103-015 | В логах нет корзины, комментариев и ключа | #103 | NFR-3; DEC-022, DEC-024 | High | No | test_guest_orders_api.py::test_log_has_no_cart_comment_or_key, ::test_cart_error_text_has_no_cart; test_db_session.py::test_engine_hides_sql_parameters_in_error_text | PASS |
+| TC-103-016 | Контракт OpenAPI: маршрут и коды ответов | #103 | FR-1; arch «API Contracts» | Low | No | test_guest_orders_api.py::test_openapi_describes_order_route | PASS |
+| TC-103-017 | Нет новых миграций, переменных окружения и зависимостей | #103 | NFR-5 | Low | No | — (статически: состав изменённых файлов; CI Linux и Windows) | PASS |
+| TC-103-018 | Ручной — отправка заказа на данных пилота | #103 | AC-1, AC-3, AC-5, AC-7; ТЗ приложение A | Medium | No | — (ручной) | Ручной, не выполнен (выполнить в G6) |
+| TC-104-001 | Повтор с тем же ключом — тот же заказ, корзина не тронута | #104 | AC-2, E-5; FR-2, ADR-12.1 | Critical | No | db/test_guest_orders.py::test_ac2_repeat_returns_same_order; test_guest_orders_api.py::test_repeated_key_is_200_with_same_body; db/test_guest_orders.py::test_http_old_key_with_current_version (G5) | PASS |
+| TC-104-002 | Двойное нажатие: параллельные запросы с одним ключом — один заказ | #104 | E-1; FR-2, NFR-1, ADR-12.1 | Critical | No | db/test_guest_orders_races.py::test_same_key_in_parallel_creates_one_order; db/test_guest_orders_races.py::test_http_double_tap (G5) | PASS |
+| TC-104-003 | Повтор после решения официанта — текущий статус, нового заказа нет | #104 | E-24; FR-2 | High | No | db/test_guest_orders.py::test_repeat_after_staff_decision | PASS |
+| TC-104-004 | Повтор после правки официантом: убранные строки не отдаются | #104 | E-24; FR-2 | High | No | db/test_guest_orders.py::test_repeat_hides_lines_removed_by_staff | PASS |
+| TC-104-005 | Повтор с телефона на другом языке | #104 | E-25; FR-1, FR-2 | Medium | No | db/test_guest_orders.py::test_http_other_language_sees_same_version_and_order; test_guest_cart_version.py::test_version_ignores | PASS |
+| TC-104-006 | Визит закрыт до повтора — 401, заказ остаётся | #104 | E-7; ADR-12.1 | High | No | db/test_guest_orders_races.py::test_context_of_closed_visit_with_same_key; db/test_guest_orders.py::test_http_closed_visit | PASS |
+| TC-104-007 | БД недоступна — 503 try_again | #104 | E-4; GuestRoute #9 | High | No | test_guest_orders_api.py::test_database_unavailable_is_try_again | PASS |
+| TC-104-008 | Обрыв соединения точно на COMMIT: повтор с тем же ключом даёт один заказ | #104 | E-4; NFR-1, ADR-12.1 | Critical | No | db/test_guest_orders_commit_loss.py::test_connection_lost_before_commit_reaches_server, ::test_connection_lost_after_server_committed (G5) | PASS |
+| TC-104-009 | Ручной — двойное нажатие и два телефона при слабой связи | #104 | AC-2, AC-6; E-1, E-2, E-4, D-3 | High | No | — (ручной) | Ручной, не выполнен (выполнить в #13) |
+| TC-105-001 | Цена изменилась после показа итога — 409 cart_changed с новой корзиной | #105 | AC-3; FR-3, ТЗ INT-3, ADR-12.2, ADR-12.3 | Critical | No | db/test_guest_orders.py::test_ac3_ac4_changed_price_needs_confirmation; test_guest_orders_api.py::test_cart_errors_carry_actual_cart | PASS |
+| TC-105-002 | Правка состава, количества или комментария требует новой версии | #105 | FR-3, E-3; ADR-12.2 | High | No | db/test_guest_orders.py::test_cart_edit_requires_new_version, ::test_replacing_dish_with_same_price_is_detected | PASS |
+| TC-105-003 | Правка корзины раньше отправки в очереди на блокировку | #105 | E-3; FR-3, NFR-1 | High | No | db/test_guest_orders_races.py::test_cart_edit_before_submit | PASS |
+| TC-105-004 | Цена вернулась к показанной — заказ создаётся | #105 | E-9; FR-3 | Medium | No | db/test_guest_orders.py::test_price_returned_before_submit | PASS |
+| TC-105-005 | Стол переведён на другой тариф | #105 | E-13; FR-3, ADR-12.2 | High | No | db/test_guest_orders.py::test_table_tier_change; db/test_guest_orders.py::test_http_table_moved_to_other_tier (G5) | PASS |
+| TC-105-006 | Произвольная строка версии — 409, а не 422 или 500 | #105 | E-27; FR-3 | Medium | No | db/test_guest_orders.py::test_arbitrary_version_is_cart_changed; test_guest_orders_api.py::test_any_short_version_reaches_service | PASS |
+| TC-105-007 | Состав отпечатка корзины | #105 | FR-3, E-25, NFR-6; DEC-021 | High | No | test_guest_cart_version.py::test_version_reference_value, ::test_version_ignores, ::test_version_depends_on, ::test_version_depends_on_currency, ::test_comment_cannot_imitate_other_fields | PASS |
+| TC-106-001 | Подтверждение новой суммы тем же ключом | #106 | AC-4; FR-4, Q-1, ADR-12.1 | Critical | No | db/test_guest_orders.py::test_ac3_ac4_changed_price_needs_confirmation | PASS |
+| TC-106-002 | Цена изменилась ещё раз после cart_changed | #106 | E-10; FR-3, FR-4 | High | No | db/test_guest_orders.py::test_price_changed_twice | PASS |
+| TC-106-003 | Новая цена уже показана на экране итога | #106 | E-11; FR-4, Q-1 | High | No | db/test_guest_orders.py::test_already_shown_new_price_is_confirmation | PASS |
+| TC-107-001 | Позиция попала в стоп-лист — 409 cart_has_unavailable, частичного заказа нет | #107 | AC-5; FR-5, Q-5 | Critical | No | db/test_guest_orders.py::test_ac5_stop_listed_line_rejects_whole_order; test_guest_orders_api.py::test_cart_errors_carry_actual_cart | PASS |
+| TC-107-002 | Скрытая позиция или категория, нет цены, все строки недоступны | #107 | E-14, E-15; FR-5 | High | No | db/test_guest_orders.py::test_unavailable_line_blocks_order | PASS |
+| TC-107-003 | Стоп-лист снят до повторной отправки | #107 | E-16; FR-3, FR-5 | High | No | db/test_guest_orders.py::test_ac5_stop_listed_line_rejects_whole_order | PASS |
+| TC-108-001 | Второй телефон отправляет уже отправленную корзину — 409 cart_empty | #108 | AC-6; FR-6 | Critical | No | db/test_guest_orders.py::test_ac6_second_phone_gets_empty_cart; test_guest_orders_api.py::test_cart_errors_carry_actual_cart | PASS |
+| TC-108-002 | Два телефона одновременно с разными ключами — один заказ | #108 | E-2; FR-6, NFR-1 | Critical | No | db/test_guest_orders_races.py::test_two_phones_with_own_keys_create_one_order | PASS |
+| TC-108-003 | Пустая корзина с её настоящей версией | #108 | FR-6 | Medium | No | db/test_guest_orders.py::test_empty_cart_with_its_own_version | PASS |
+| TC-109-001 | Дозаказ отдельным заказом в том же визите | #109 | AC-7; FR-7, ТЗ FR-7 | Critical | No | db/test_guest_orders.py::test_ac7_reorder_is_separate_order | PASS |
+| TC-110-001 | Сумма сверх предела — 422 order_total_limit | #110 | AC-8; FR-8, Q-3, ADR-12.5 | High | No | db/test_guest_orders.py::test_ac8_total_over_limit; test_guest_orders_api.py::test_errors_without_cart; test_guest_cart_version.py::test_raw_lines_are_not_limited_by_money_max | PASS |
+| TC-110-002 | Граница предела: ровно 99 999 999.99 и на копейку больше | #110 | E-17; FR-8 | High | No | db/test_guest_orders.py::test_total_exactly_at_limit | PASS |
+| TC-110-003 | Превышение вместе с недоступной строкой — 422, а не 409 или 500 | #110 | E-18; ADR-12.5 | High | No | db/test_guest_orders.py::test_limit_is_checked_before_unavailable | PASS |
+| TC-111-001 | 61-я отправка со стола за минуту — 429 | #111 | AC-9, E-29; FR-9, Q-4 | Critical | No | db/test_guest_orders.py::test_ac9_rate_limit_per_table; test_guest_orders_api.py::test_rate_limited; db/test_guest_orders.py::test_http_same_key_after_rate_limit (G5) | PASS |
+| TC-111-002 | Отдельный счётчик по столу, число — из настроек заведения | #111 | FR-9, Q-4, ADR-12.7; DEC-018 | High | No | test_guest_orders_api.py::test_rate_limit_has_own_counter_and_tenant_limit | PASS |
+| TC-111-003 | Лимит 0 и сбой лимитера — отправка без лимита | #111 | E-28; ADR-12.7 | High | No | test_guest_orders_api.py::test_zero_limit_disables_counter, ::test_limiter_failure_is_fail_open | PASS |
+| TC-111-004 | Ручной — лимит отправки в scaled с настоящим Redis | #111 | AC-9, E-28, E-29; NFR-1, NFR-5 | Medium | No | — (ручной) | Ручной, не выполнен (выполнить в G6) |
+| TC-112-001 | Ключ заказа прошлого визита стола — 409 без данных заказа | #112 | AC-10, E-20; FR-10, NFR-2 | Critical | No | db/test_guest_orders.py::test_ac10_key_of_previous_visit; test_guest_orders_api.py::test_errors_without_cart | PASS |
+| TC-112-002 | Ключ занят другим столом заведения | #112 | E-20; FR-10 | High | No | db/test_guest_orders.py::test_key_of_other_table_conflicts | PASS |
+| TC-112-003 | Тот же ключ в другом заведении независим | #112 | E-21; FR-10, NFR-2 | Critical | No | db/test_guest_orders.py::test_same_key_in_other_tenant_is_independent | PASS |
+| TC-112-004 | Один ключ одновременно из двух визитов | #112 | E-22; NFR-1, ADR-12.1 | High | No | db/test_guest_orders_races.py::test_same_key_from_two_visits, ::test_same_key_after_other_visit_rolled_back | PASS |
+| TC-112-005 | Визит чужого заведения недоступен | #112 | NFR-2 | Critical | No | db/test_guest_orders.py::test_foreign_visit_context_is_rejected | PASS |
+| TC-113-001 | Заказ зафиксирован до ответа, без ИИ и событий | #113 | AC-11; FR-11, ТЗ NFR-3 | Critical | No | db/test_guest_orders_races.py::test_ac11_order_is_committed_without_ai_or_events; test_guest_orders_api.py::test_router_does_not_publish_events | PASS |
+| TC-113-002 | У ИИ нет функции отправки: границы импортов | #113 | E-32; FR-11, ТЗ AI-1, ADR-12.6, DEC-023 | Critical | No | test_import_boundaries.py::test_order_service_is_imported_only_by_guest_orders_router, ::test_order_service_does_not_import_ai_or_infrastructure, ::test_application_has_no_relative_imports, ::test_guest_cart_does_not_import_orders | PASS |
+| TC-114-001 | submitOrder() при 409 отдаёт код и актуальную корзину | #114 | AC-12; FR-12, DEC-022 | Critical | No | frontend api/client.test.ts «submitOrder › AC-12: 409 %s → ApiError с кодом и актуальной корзиной» | PASS |
+| TC-114-002 | submitOrder(): запрос и ответы 201 и 200 | #114 | FR-12, FR-2 | High | No | frontend api/client.test.ts «submitOrder › POST /api/guest/v1/orders: ответ %i (%s) возвращает заказ» | PASS |
+| TC-114-003 | Корзина в ошибке — только у трёх кодов и только объект | #114 | FR-12, DEC-022 | Medium | No | frontend api/client.test.ts «submitOrder › ответ %i %s → корзины в ошибке нет», «submitOrder › cart_changed без корзины (%s) → cart: null» | PASS |
+
+Итого по #12: 61 TC (авто 57 — 56 PASS, TC-103-004 FAIL (известный дефект #117); статическая 1 — TC-103-017, PASS; ручные 3 — TC-103-018 и TC-111-004 (G6), TC-104-009 (#13) — не выполнены). Без TC: E-19 — вне scope (DEC-020, TC-96-004).
+
+Всего в матрице: 387 TC.
+
+## Cross-reference между историями (#12)
+- #9 → #12: `GuestRoute` (503 `try_again`, `no-store`, TC-75-004) и сессия гостя (TC-80-001…TC-80-003) — TC-103-005, TC-104-007; дефект LOW-1 (#117) в `GuestRoute` — TC-103-004
+- #10 → #12: блокировка визита (TC-90-004) — TC-103-007, TC-104-006; статусы и итог корзины (TC-96-001, TC-96-002) — `version` и корзина в 409: TC-103-002, TC-105-001, TC-107-002; сумма сверх предела (TC-96-004) — при отправке 422: TC-110-001, TC-110-003
+- #10 → #12: сниженные лимиты (TC-97-008) при отправке не проверяются — TC-103-010; лимит правок (TC-98-001, TC-98-004) и отдельный счётчик отправок — TC-111-001…TC-111-004
+- #10 → #12: корзина не импортирует модель заказа (TC-100-004) — TC-113-002; `ApiError` (TC-101-001, TC-101-003) получил поле `cart` — TC-114-001, TC-114-003
+- #7 → #12: таблицы заказа и журнал событий (TC-52-*) — TC-103-001, TC-112-004
+- #8 → #12: синхронизация меню меняет цену, стоп-лист и видимость — TC-103-008, TC-103-012, TC-105-001, TC-107-002, TC-103-018
+- #39/#40 → #12: `RateLimiter` single/scaled (TC-39-004, TC-40-001) — TC-111-001, TC-111-004
+- Внутри #12: `cart_changed` (TC-105-001) → подтверждение новой суммы (TC-106-001); повтор ключа (TC-104-001) → дозаказ с новым ключом (TC-109-001); коды 409 (TC-105-001, TC-107-001, TC-108-001) → клиент (TC-114-001)
+- #12 → #11/#13/#14/#17/#20: границы импортов (TC-113-002) — у ИИ нет отправки (#11); ключ и версия (TC-104-001, TC-106-001) — экран итога #13 и ручной TC-104-009; повтор после правки официантом (TC-104-003, TC-104-004) — #14/#20; снимок цены (TC-103-008) — передача в кассу #17

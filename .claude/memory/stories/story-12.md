@@ -41,3 +41,29 @@
 - Гонки с настоящим COMMIT: уборка через `TRUNCATE order_events, order_items, orders` (только тестовая БД).
 
 **Требования к #13:** ключ один на экран итога, хранится до 200/201, затем новый; версия — только от показанной корзины, без автоповтора с версией из 409; публикация `guest.cart_changed` из роутера после COMMIT при `created = True`.
+
+---
+
+## 💻 Реализация (developer)
+
+**Branch:** dev/12-place-order (от feature/12-place-order)
+
+**Новые файлы:**
+- backend/tests/test_guest_cart_version.py, backend/tests/test_guest_orders_api.py
+- backend/tests/db/test_guest_orders.py (AC-1…AC-10, граничные случаи), backend/tests/db/test_guest_orders_races.py (гонки и AC-11 с настоящим COMMIT)
+
+**Изменённые файлы:**
+- backend/app/guest/cart.py — `CartLine`, `load_cart_lines`, `cart_total`, `cart_item_count`, `cart_version`, `build_cart`, `has_unavailable`, `delete_visit_lines`; поведение корзины #10 прежнее
+- backend/app/guest/orders.py, backend/app/api/guest_orders.py — стабы реализованы; роутер подключён в backend/app/main.py
+- backend/app/schemas/guest_menu.py — обязательное `GuestCartOut.version`
+- backend/app/db/session.py — `hide_parameters=True` у движка
+- frontend/src/api/client.ts, types.ts — `submitOrder`, `ApiError.cart`, `GuestCart.version`
+- существующие тесты: `version` в test_guest_menu_api.py::_cart, test_guest_menu_helpers.py, client.test.ts::cartBody; новый тест в test_db_session.py
+
+**Важно для следующих stories:**
+- `hide_parameters=True` — вне списка arch: обрыв БД в середине `INSERT` писал в WARNING (`describe_error`) параметры запроса, то есть комментарии гостя и ключ. Теперь в тексте ошибок SQLAlchemy во всём приложении параметров нет.
+- Ошибка целостности PostgreSQL может нести значения в `DETAIL` — это `hide_parameters` не скрывает; в отправке заказа такой путь закрыт `ON CONFLICT`.
+- `orders.created_at` — время начала транзакции (`now()`), а не получения блокировки: у ждавшего запроса оно может быть чуть раньше соседнего заказа. Порядок заказов — по `id`.
+- Тесты гонок: `Race.start_blocked` ждёт `pg_blocking_pids`, то есть настоящее пересечение; годится для #14/#20/#21.
+
+**Миграций, env и зависимостей нет.** Результаты проверок — в комментарии Developer Report в #12.

@@ -346,6 +346,8 @@ async def delete_visit_lines(session, ctx) -> None            # общий с cl
 
 ## Module Structure (code stubs)
 
+*История: состояние после G2. Стабы реализованы, роутер подключён — см. «Реализация (после G4, 2026-12-29)».*
+
 Тела — `NotImplementedError`; роутер **не подключён**, в работающем приложении маршрута нет.
 
 ```
@@ -373,3 +375,25 @@ frontend/src/api/client.ts               # submitOrder (стаб), ApiError.cart
 **Уборка после гонок.** Фикстура `committed` из `test_guest_cart.py` для заказов не подходит: триггер запрещает `DELETE` из `order_events`, а FK RESTRICT не даёт удалить заказ и визит. В тестовой БД перед удалением остальных строк нужен `TRUNCATE order_events, order_items, orders` (строчный триггер на TRUNCATE не срабатывает; проверено).
 
 **Frontend.** `client.test.ts`: метод, путь, тело; `ApiError.cart` для трёх кодов; `null` для остальных и для тела без корзины.
+
+## Реализация (после G4, 2026-12-29)
+
+G4 PASS 2026-12-29 (https://github.com/shakirena/ai-waiter/issues/12#issuecomment-8178334629), security review PASS (LOW 2, INFO 4 — https://github.com/shakirena/ai-waiter/issues/12#issuecomment-8178297620). Ветка `feature/12-place-order`, PR #115 (черновик); коммиты de8157b (версия корзины, разделение `_load_cart`), be411b7 (сервис отправки), 46b65d1 (`hide_parameters`), d2aa83b (клиент frontend), fb35c7a (роутер), тесты — 7b4cf84, bf2fcca, 68db070. Прогон G4: backend 1929 passed без БД и 434 passed с маркером `db`, frontend 170 passed. Миграций, новых переменных окружения и событий EventBus нет.
+
+**Файлы.**
+- Сервисы: `backend/app/guest/orders.py` (`submit_order` — транзакция; `_find_order`, `_check_cart`, `_create_order`), `guest/cart.py` (`CartLine`, `load_cart_lines`, `cart_total`, `cart_item_count`, `cart_version`, `build_cart`, `has_unavailable`, `delete_visit_lines`), `guest/errors.py`.
+- HTTP и схемы: `backend/app/api/guest_orders.py` (`enforce_order_rate_limit`, `order_error`, `submit_order`), `api/errors.py` (+5 кодов), `schemas/guest_orders.py`, `schemas/guest_menu.py` (`GuestCartOut.version`), `backend/app/main.py` (`include_router(guest_orders.router)`), `backend/app/db/session.py`.
+- Frontend: `frontend/src/api/types.ts`, `client.ts` (`submitOrder`, `ApiError.cart`, `readErrorDetail`).
+- Тесты: `backend/tests/test_guest_cart_version.py`, `test_guest_orders_api.py`, `db/test_guest_orders.py`, `db/test_guest_orders_races.py`, дополнения в `test_import_boundaries.py` и `test_db_session.py`; `frontend/src/api/client.test.ts`.
+
+**Отступления и уточнения реализации** (требования spec не меняются):
+1. **`hide_parameters=True`** у движка в `app/db/session.py` — вне «Изменений для developer», действует на всё приложение (DEC-024). Без него обрыв БД на `INSERT` писал бы в лог комментарии гостя и ключ идемпотентности.
+2. **`cart_item_count` и `has_unavailable`** в `cart.py` — публичные функции сверх списка arch: их используют и `build_cart`, и `orders.py`.
+3. **Тесты гонок и AC-11** — в отдельном `db/test_guest_orders_races.py`: им нужны настоящий `COMMIT` и уборка через `TRUNCATE`. «План тестов» относит их к `test_guest_orders.py`. Пересечение подтверждается через `pg_blocking_pids`.
+4. **`orders.created_at`** — время начала транзакции, а не получения блокировки: у ждавшего запроса оно может быть чуть раньше, чем у соседнего заказа. Порядок заказов — по `id`.
+5. **Тариф и валюта** заказа — из `GuestContext`, прочитанного до блокировки визита; по этому же тарифу выбираются цены, поэтому `price_tier` и сумма согласованы.
+6. **422 `order_total_limit`** не описан в `responses` маршрута: своя модель вытеснила бы из OpenAPI схему ошибки валидации тела (как #9, #10).
+
+**Security (2026-12-29).** LOW-1 (код до #12, общий `GuestRoute`): тело, значение которого нельзя вернуть в JSON или UTF-8, даёт 500 вместо 422; данные не меняются. LOW-2: `hide_parameters` не скрывает значения, которые вписал в текст сам PostgreSQL или asyncpg (`DETAIL`, «invalid input»); в отправке заказа такого пути не найдено, учесть в #14, #17, #20. INFO: нет `lock_timeout` на блокировке визита; границы лимита частоты — по ADR-12.7, лимит по IP — #26; комментарий гостя — недоверенный текст для #14, #17, #20; `npm audit` — 2 HIGH в `react-router` (было до #12, касается SSR). Обрыв соединения точно на `COMMIT` не воспроизводился.
+
+**Устаревшие пометки.** «Module Structure» и «Изменения для developer» описывают состояние до разработки и оставлены как история.

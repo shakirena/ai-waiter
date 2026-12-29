@@ -1,6 +1,7 @@
 import type {
   ApiErrorCode,
   CartAddBody,
+  CartErrorCode,
   CartUpdateBody,
   GuestCart,
   GuestDish,
@@ -21,7 +22,7 @@ export class ApiError extends Error {
     message: string,
     // Код из тела {"detail": {"code": "..."}} (ADR-9.6, #9); null — тела с кодом нет (в т. ч. 422 валидации).
     public readonly code: ApiErrorCode | null = null,
-    // Актуальная корзина из detail.cart (409 cart_* отправки заказа, #12); заполнение — story «Клиент frontend».
+    // Актуальная корзина из detail.cart: только коды CartErrorCode отправки заказа (#12, DEC-022).
     public readonly cart: GuestCart | null = null,
   ) {
     super(message);
@@ -57,20 +58,36 @@ function isApiErrorCode(value: unknown): value is ApiErrorCode {
   return typeof value === "string" && Object.hasOwn(KNOWN_ERROR_CODES, value);
 }
 
-/** Код ошибки из тела `{"detail": {"code": "..."}}` (DEC-015); иначе null. */
-async function readErrorCode(response: Response): Promise<ApiErrorCode | null> {
+// Коды, с которыми сервер всегда присылает detail.cart (DEC-022).
+const CART_ERROR_CODES: Record<CartErrorCode, true> = {
+  cart_empty: true,
+  cart_has_unavailable: true,
+  cart_changed: true,
+};
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface ErrorDetail {
+  code: ApiErrorCode | null;
+  cart: GuestCart | null;
+}
+
+/** Код (DEC-015) и корзина (DEC-022) из тела `{"detail": {"code": "...", "cart": {...}}}`; чего нет — null. */
+async function readErrorDetail(response: Response): Promise<ErrorDetail> {
+  const none: ErrorDetail = { code: null, cart: null };
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return null;
+    return none;
   }
-  if (typeof body !== "object" || body === null) return null;
-  const detail = (body as { detail?: unknown }).detail;
-  if (typeof detail !== "object" || detail === null || Array.isArray(detail))
-    return null;
-  const code = (detail as { code?: unknown }).code;
-  return isApiErrorCode(code) ? code : null;
+  if (!isJsonObject(body) || !isJsonObject(body.detail)) return none;
+  const { code, cart } = body.detail;
+  if (!isApiErrorCode(code)) return none;
+  const hasCart = Object.hasOwn(CART_ERROR_CODES, code) && isJsonObject(cart);
+  return { code, cart: hasCart ? (cart as unknown as GuestCart) : null };
 }
 
 interface RequestOptions {
@@ -101,11 +118,12 @@ async function requestJson<T>(
   }
   const response = await fetch(path, init);
   if (!response.ok) {
-    const code = await readErrorCode(response);
+    const { code, cart } = await readErrorDetail(response);
     throw new ApiError(
       response.status,
       `Запрос ${path} завершился с кодом ${response.status}`,
       code,
+      cart,
     );
   }
   return (await response.json()) as T;
@@ -228,13 +246,13 @@ export function clearCart(signal?: AbortSignal): Promise<GuestCart> {
 /**
  * Отправить корзину официанту: `POST /api/guest/v1/orders`. Повтор с тем же `idempotency_key` возвращает
  * тот же заказ. 409 cart_empty | cart_has_unavailable | cart_changed — актуальная корзина в `ApiError.cart`.
- * СТАБ: реализация — story «Клиент frontend для отправки заказа».
  */
 export function submitOrder(
   body: OrderSubmitBody,
   signal?: AbortSignal,
 ): Promise<GuestOrder> {
-  void body;
-  void signal;
-  return Promise.reject(new Error("not implemented"));
+  return requestJson<GuestOrder>("POST", `${GUEST_API}/orders`, {
+    body,
+    signal,
+  });
 }

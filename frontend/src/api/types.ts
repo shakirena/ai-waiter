@@ -159,6 +159,7 @@ export interface GuestCartLine {
 }
 
 export interface GuestCart {
+  version: string; // отпечаток состава и цен — cart_version отправки заказа (#12)
   currency: string;
   lines: GuestCartLine[];
   total: string; // по строкам со status = "ok"

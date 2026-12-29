@@ -275,6 +275,7 @@ describe("setGuestLang", () => {
 // --- Меню и корзина гостя (#10, #101)
 
 const cartBody: GuestCart = {
+  version: "0123456789abcdef0123456789abcdef",
   currency: "AZN",
   lines: [
     {

@@ -67,3 +67,17 @@
 - Тесты гонок: `Race.start_blocked` ждёт `pg_blocking_pids`, то есть настоящее пересечение; годится для #14/#20/#21.
 
 **Миграций, env и зависимостей нет.** Результаты проверок — в комментарии Developer Report в #12.
+
+---
+
+## 🔒 Security Review (2026-12-29)
+
+**Verdict:** PASS · CRITICAL 0, HIGH 0, MEDIUM 0, LOW 2, INFO 4. Scope: `origin/main...c395b75`.
+
+**Файлы:** backend/app/guest/{orders,cart,errors}.py, backend/app/api/{guest_orders,errors}.py, backend/app/schemas/{guest_orders,guest_menu}.py, backend/app/main.py, backend/app/db/session.py, frontend/src/api/{client,types}.ts и тесты.
+
+- LOW-1 (код до #12): backend/app/api/guest.py:99 — 422 возвращает присланное значение; если его нельзя записать в JSON/UTF-8, ответ — 500. Исправление: 422 без `input`/`ctx` для всего `GuestRoute`.
+- LOW-2: backend/app/db/session.py:223 — `hide_parameters` не скрывает значения, которые вписал в текст сам PostgreSQL/asyncpg (`DETAIL`, «invalid input»). В отправке заказа такого пути не найдено; учесть в #14/#17/#20.
+- INFO: нет `lock_timeout` (cart.py:111); fail-open и 0 у лимита — по ADR-12.7, лимит по IP — #26; комментарий гостя — недоверенный текст для #14/#17/#20; `npm audit` — 2 HIGH `react-router` (SSR, было до #12).
+- `hide_parameters=True` оправдан: при обрыве БД на `INSERT order_items` без него комментарий гостя попал в лог, с ним — нет.
+- Проверено: 50 параллельных отправок — один заказ; обрыв БД на `INSERT` заказа, строк, события и `UPDATE visits` — следов нет, повтор тем же ключом даёт 201. Обрыв точно на `COMMIT` не воспроизводился, `pip-audit` не запускался (не установлен).

@@ -8,17 +8,18 @@
 
 *(пусто)*
 
-## In Development (WIP: 1/5)
-
-- Feature #12 (оформление заказа: идемпотентность и перепроверка цены; backend, frontend, priority:high, size:l) и stories #103–#114. G1 и G2 PASS 2026-12-24, G3 PASS 2026-12-29. Ветка feature/12-place-order.
-  - Spec: docs/specs/feature-12-place-order.md; arch: docs/arch/feature-12-place-order.md (ADR-12.1…12.7); DEC-021…DEC-023; story memory — story-12.md. Миграций, env и настроек нет.
-  - Порядок: #103 → (#104, #105, #109, #110, #111, #113) → (#106, #107, #108, #112, #114).
-  - Стабы: backend/app/guest/orders.py, app/api/guest_orders.py (роутер не подключён), app/schemas/guest_orders.py, app/{guest,api}/errors.py; frontend/src/api/{types,client}.ts.
-  - Вопросы владельцу Q-1…Q-5 закрыты 2026-12-29: приняты все рекомендации.
-
-## In Testing (WIP: 0/5)
+## In Development (WIP: 0/5)
 
 *(пусто)*
+
+## In Testing (WIP: 1/5)
+
+- Feature #12 (оформление заказа: идемпотентность и перепроверка цены; backend, frontend, priority:high, size:l) и stories #103–#114. G1 и G2 PASS 2026-12-24, G3 и G4 PASS 2026-12-29, security:passed. Ветка feature/12-place-order.
+  - Spec: docs/specs/feature-12-place-order.md; arch: docs/arch/feature-12-place-order.md (ADR-12.1…12.7); DEC-021…DEC-023; story memory — story-12.md. Миграций, env и настроек нет.
+  - Порядок: #103 → (#104, #105, #109, #110, #111, #113) → (#106, #107, #108, #112, #114).
+  - Вопросы владельцу Q-1…Q-5 закрыты 2026-12-29: приняты все рекомендации.
+  - Реализация: de8157b…c395b75 (developer), PR #115 (черновик); G4: https://github.com/shakirena/ai-waiter/issues/12#issuecomment-8178334629; security review: https://github.com/shakirena/ai-waiter/issues/12#issuecomment-8178297620 (LOW 2, INFO 4). DEC-024.
+  - Известно: test_scaled_worker.py::test_enqueued_task_is_processed_by_worker нестабилен (и до #12).
 
 ## Ready to Deploy (#10)
 

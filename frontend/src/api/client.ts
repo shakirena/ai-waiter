@@ -3,6 +3,9 @@ import type {
   CartAddBody,
   CartErrorCode,
   CartUpdateBody,
+  ChatEvent,
+  ChatHistory,
+  ChatMessageBody,
   GuestCart,
   GuestDish,
   GuestEntryResponse,
@@ -52,6 +55,12 @@ const KNOWN_ERROR_CODES: Record<ApiErrorCode, true> = {
   cart_changed: true,
   idempotency_key_conflict: true,
   order_total_limit: true,
+  chat_unavailable: true,
+  chat_message_empty: true,
+  chat_message_too_long: true,
+  chat_message_conflict: true,
+  chat_busy: true,
+  chat_limit_reached: true,
 };
 
 function isApiErrorCode(value: unknown): value is ApiErrorCode {
@@ -255,4 +264,34 @@ export function submitOrder(
     body,
     signal,
   });
+}
+
+// --- Чат с ИИ (#11)
+
+/** Поток чата закончился без `done` и `error`: ход на сервере продолжается, итог — в `getChatHistory`. */
+export class ChatStreamInterruptedError extends Error {
+  constructor() {
+    super("Поток чата оборвался до завершающего события");
+    this.name = "ChatStreamInterruptedError";
+  }
+}
+
+/**
+ * Сообщение ИИ-официанту: `POST /api/guest/v1/chat/messages`, ответ — события SSE поверх `fetch`
+ * (`EventSource` не умеет POST). Отказ до потока — `ApiError`; поток без завершающего события —
+ * `ChatStreamInterruptedError`. Отмена `signal` закрывает чтение, но не ход на сервере.
+ */
+export function sendChatMessage(
+  body: ChatMessageBody,
+  signal?: AbortSignal,
+): AsyncGenerator<ChatEvent> {
+  void body;
+  void signal;
+  throw new Error("not implemented");
+}
+
+/** Общий диалог стола: `GET /api/guest/v1/chat/messages`. Работает и при недоступном чате. */
+export function getChatHistory(signal?: AbortSignal): Promise<ChatHistory> {
+  void signal;
+  throw new Error("not implemented");
 }

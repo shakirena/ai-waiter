@@ -80,8 +80,10 @@ known-third-party = ["alembic"]
 "psycopg".msg = "Драйвер БД — asyncpg (ADR-5): psycopg async требует смены event loop policy на Windows"
 "psycopg2".msg = "Драйвер БД — asyncpg (ADR-5)"
 "openpyxl".msg = "openpyxl только в app/menu_sync/files/xlsx_reader.py — используйте read_xlsx_table (ADR-8.7)"
+"anthropic".msg = "anthropic только в app/ai/anthropic_model.py — используйте ChatModel (ADR-11.5)"
 
 [tool.ruff.lint.per-file-ignores]
+"app/ai/anthropic_model.py" = ["TID251"]
 "app/menu_sync/files/xlsx_reader.py" = ["TID251"]
 "app/core/scaled/**" = ["TID251"]
 "app/core/single/**" = ["TID251"]

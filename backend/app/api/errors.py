@@ -38,6 +38,13 @@ class ErrorCode(StrEnum):
     CART_CHANGED = "cart_changed"  # 409
     IDEMPOTENCY_KEY_CONFLICT = "idempotency_key_conflict"  # 409
     ORDER_TOTAL_LIMIT = "order_total_limit"  # 422
+    # чат с ИИ (#11): ошибки до начала потока; коды события error — app.schemas.guest_chat.ChatTurnError
+    CHAT_UNAVAILABLE = "chat_unavailable"  # 503
+    CHAT_MESSAGE_EMPTY = "chat_message_empty"  # 422
+    CHAT_MESSAGE_TOO_LONG = "chat_message_too_long"  # 422
+    CHAT_MESSAGE_CONFLICT = "chat_message_conflict"  # 409
+    CHAT_BUSY = "chat_busy"  # 409
+    CHAT_LIMIT_REACHED = "chat_limit_reached"  # 429 без Retry-After
 
 
 class ApiErrorDetail(BaseModel):

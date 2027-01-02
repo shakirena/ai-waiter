@@ -1,4 +1,4 @@
-"""AC-2 / NFR-7: redis, arq, apscheduler импортируются только в пакетах реализаций.
+"""AC-2 / NFR-7: redis, arq, apscheduler, openpyxl, anthropic импортируются только в пакетах реализаций.
 
 Дублирует ruff TID251 на уровне тестов, чтобы нарушение было видно и в pytest.
 """
@@ -17,6 +17,7 @@ RESTRICTED: dict[str, tuple[str, ...]] = {
     "arq": ("core/scaled/",),
     "apscheduler": ("core/single/",),
     "openpyxl": ("menu_sync/files/xlsx_reader.py",),  # ADR-8.7 (#65)
+    "anthropic": ("ai/anthropic_model.py",),  # ADR-11.5 (#11)
 }
 
 
@@ -137,6 +138,21 @@ def test_order_service_does_not_import_ai_or_infrastructure() -> None:
     assert path.is_file()
     forbidden = ("fastapi", "starlette", "anthropic", "httpx", "app.ai", "app.api", "app.core", "app.tasks")
     assert not _imports_any(path, forbidden)
+
+
+def test_ai_package_cannot_submit_orders_or_see_http() -> None:
+    """#11 (ADR-11.5, ADR-11.10; ТЗ раздел 5): у ИИ нет пути к отправке заказа, а ход диалога не знает об HTTP."""
+    files = list((APP_DIR / "ai").rglob("*.py"))
+    assert {path.name for path in files} >= {"chat_model.py", "anthropic_model.py", "tools.py", "runner.py"}
+    forbidden = ("fastapi", "starlette", "app.api", "app.guest.orders", "app.models.order")
+    assert [path.relative_to(APP_DIR).as_posix() for path in files if _imports_any(path, forbidden)] == []
+
+
+def test_guest_services_and_schemas_do_not_import_ai() -> None:
+    """#11 (ADR-11.1): ``app.ai`` вызывает сервисы гостя, а не наоборот; меню, корзина и заказ работают без ИИ."""
+    files = [*(APP_DIR / "guest").rglob("*.py"), *(APP_DIR / "schemas").rglob("*.py")]
+    assert {path.name for path in files} >= {"chat.py", "guest_chat.py"}
+    assert [path.relative_to(APP_DIR).as_posix() for path in files if _imports_any(path, ("app.ai",))] == []
 
 
 def test_application_has_no_relative_imports() -> None:

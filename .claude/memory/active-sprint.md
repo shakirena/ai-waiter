@@ -4,9 +4,15 @@
 
 ---
 
-## Ready for Dev
+## Ready for Dev (#11)
 
-*(пусто)*
+- Feature #11 (чат с Claude: tool calling и стриминг; backend, ai, priority:high, size:l) и stories #120–#136. G1 и G2 PASS 2027-01-02 — kanban:ready-for-dev. Ветка feature/11-ai-chat (от main после PR #115).
+  - Spec: docs/specs/feature-11-ai-chat.md; arch: docs/arch/feature-11-ai-chat.md (ADR-11.1…11.11); DEC-025…DEC-028; story memory — story-11.md.
+  - Порядок: #120 → (#121, #122, #126–#132, #135, #136) → (#123, #124, #125, #133, #134). Backend-stories делят `ChatTurnRunner` и `app/ai` — одна ветка подряд.
+  - Нужны: миграция `0006` (5 nullable-колонок `messages`), зависимость `anthropic>=2.25,<3`, переменные `AI_*`, `timeout_graceful_shutdown` uvicorn. Добавляет фаза разработки.
+  - Стабы: backend/app/ai/*, app/guest/chat.py, app/schemas/guest_chat.py, app/api/guest_chat.py (роутер не подключён), frontend/src/api.
+  - Q-1…Q-10 приняты по умолчанию, ждут подтверждения владельца. До пилота владелец решает: уведомление гостей о внешнем ИИ, хранение данных у провайдера, ключ с лимитом расходов.
+  - Автотесты — без обращений к API; живые проверки M-1…M-6 — вручную, с ключом.
 
 ## In Development (WIP: 0/5)
 

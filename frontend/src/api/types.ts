@@ -1,6 +1,6 @@
 // Типы ответов API. Соответствуют Pydantic-схемам backend: app/api/health.py (health),
 // app/schemas/guest.py (вход гостя, #9), app/schemas/guest_menu.py (меню и корзина, #10),
-// app/schemas/guest_orders.py (отправка заказа, #12).
+// app/schemas/guest_orders.py (отправка заказа, #12), app/schemas/guest_chat.py (чат, #11).
 // Соглашения API: деньги — строка "12.50", время — ISO 8601 с зоной.
 
 export type AppMode = "single" | "scaled";
@@ -77,7 +77,14 @@ export type ApiErrorCode =
   | "cart_has_unavailable"
   | "cart_changed"
   | "idempotency_key_conflict"
-  | "order_total_limit";
+  | "order_total_limit"
+  // чат с ИИ (#11): отказ до начала потока; коды события error — ChatTurnErrorCode
+  | "chat_unavailable"
+  | "chat_message_empty"
+  | "chat_message_too_long"
+  | "chat_message_conflict"
+  | "chat_busy"
+  | "chat_limit_reached";
 
 // Тело ошибки /api/*: {"detail": {"code": "..."}}. 422 валидации тела — {"detail": [...]}.
 export interface ApiErrorBody {
@@ -214,3 +221,53 @@ export interface GuestOrder {
   created_at: string; // ISO 8601 с зоной
   items: GuestOrderItem[];
 }
+
+// --- Чат с ИИ /api/guest/v1/chat/messages (#11, docs/arch/feature-11-ai-chat.md,
+// backend/app/schemas/guest_chat.py)
+
+export interface ChatMessageBody {
+  message_id: string; // UUID клиента: тот же при повторе, новый для новой попытки
+  text: string;
+}
+
+export type ChatTurnErrorCode =
+  | "chat_unavailable"
+  | "chat_failed"
+  | "chat_refused"
+  | "chat_interrupted"
+  | "visit_closed";
+
+export interface ChatMessage {
+  id: string; // у бота — answer_id события done
+  message_id: string | null; // message_id клиента у сообщений гостя, null у бота
+  role: "guest" | "assistant";
+  text: string;
+  created_at: string; // ISO 8601 с зоной
+  status: "done" | "running" | "failed"; // у бота всегда done
+  error_code: ChatTurnErrorCode | null;
+}
+
+// Общий диалог всех телефонов стола.
+export interface ChatHistory {
+  available: boolean;
+  busy: boolean;
+  messages: ChatMessage[];
+}
+
+// События потока POST. done или error — ровно одно и последнее; неизвестные события клиент пропускает.
+export type ChatEvent =
+  | { event: "start"; data: { message_id: string; replayed: boolean } }
+  | { event: "status"; data: { kind: "thinking" | "menu" | "cart" | "staff" } }
+  | { event: "delta"; data: { text: string } }
+  | { event: "reset"; data: Record<string, never> } // убрать показанный текст текущего ответа
+  | { event: "cart"; data: { cart: GuestCart } }
+  | {
+      event: "hint"; // система ничего не отправила: экран показывает, что сделать
+      data: {
+        kind: "call_waiter" | "review";
+        reason: "call" | "bill" | "help" | null;
+        sent: false;
+      };
+    }
+  | { event: "done"; data: { message_id: string; answer_id: string; truncated: boolean } }
+  | { event: "error"; data: { code: ChatTurnErrorCode; retryable: boolean; cart_changed: boolean } };

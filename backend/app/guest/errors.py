@@ -1,6 +1,6 @@
-"""Доменные исключения гостя (#9, #10, #12). HTTP-коды и тело ошибки назначают ``app/api/guest.py`` (ADR-9.6),
-``app/api/guest_menu.py`` (ADR-10.1) и ``app/api/guest_orders.py`` (#12); функции ИИ #11 переводят ошибки меню
-и корзины в ``tool_result`` с ``is_error``.
+"""Доменные исключения гостя (#9, #10, #11, #12). HTTP-коды и тело ошибки назначают ``app/api/guest.py`` (ADR-9.6),
+``app/api/guest_menu.py`` (ADR-10.1), ``app/api/guest_orders.py`` (#12) и ``app/api/guest_chat.py`` (#11);
+функции ИИ #11 переводят ошибки меню и корзины в ``tool_result`` с ``is_error``.
 
 В текстах исключений нет токена, cookie, названий заведения и стола: они не должны попасть в лог
 или ответ. Соответствие исключение → ответ API:
@@ -25,6 +25,11 @@
 | ``CartChangedError`` | 409 ``cart_changed`` + ``cart`` |
 | ``IdempotencyKeyConflictError`` | 409 ``idempotency_key_conflict`` |
 | ``OrderTotalLimitError`` | 422 ``order_total_limit`` |
+| ``ChatMessageEmptyError`` | 422 ``chat_message_empty`` (#11) |
+| ``ChatMessageTooLongError`` | 422 ``chat_message_too_long`` |
+| ``ChatMessageConflictError`` | 409 ``chat_message_conflict`` |
+| ``ChatBusyError`` | 409 ``chat_busy`` |
+| ``ChatLimitReachedError`` | 429 ``chat_limit_reached`` без ``Retry-After`` |
 """
 
 from __future__ import annotations
@@ -130,3 +135,26 @@ class IdempotencyKeyConflictError(GuestError):
 class OrderTotalLimitError(GuestError):
     """Сумма заказа или строки больше ``MONEY_MAX`` (``NUMERIC(10,2)``). Корзины нет: её нельзя
     сериализовать (ADR-12.5)."""
+
+
+# ---------------------------------------------------------------- чат с ИИ (#11)
+
+
+class ChatMessageEmptyError(GuestError):
+    """После нормализации в сообщении не осталось текста."""
+
+
+class ChatMessageTooLongError(GuestError):
+    """Сообщение после нормализации длиннее ``msg_max_chars`` заведения."""
+
+
+class ChatMessageConflictError(GuestError):
+    """``message_id`` уже занят в этом визите сообщением с другим текстом."""
+
+
+class ChatBusyError(GuestError):
+    """За столом уже выполняется ход диалога, в том числе этот же ``message_id``; очереди нет."""
+
+
+class ChatLimitReachedError(GuestError):
+    """Исчерпаны сообщения или бюджет ИИ на визит. Что именно — только в логе."""

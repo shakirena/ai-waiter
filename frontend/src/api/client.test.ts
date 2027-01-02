@@ -12,6 +12,7 @@ import {
   getMenu,
   removeCartLine,
   setGuestLang,
+  submitOrder,
   updateCartLine,
 } from "./client";
 import type {
@@ -19,6 +20,7 @@ import type {
   GuestDish,
   GuestEntryResponse,
   GuestMenuResponse,
+  GuestOrder,
   HealthResponse,
 } from "./types";
 
@@ -275,6 +277,7 @@ describe("setGuestLang", () => {
 // --- Меню и корзина гостя (#10, #101)
 
 const cartBody: GuestCart = {
+  version: "0123456789abcdef0123456789abcdef",
   currency: "AZN",
   lines: [
     {
@@ -482,5 +485,114 @@ describe("корзина гостя", () => {
     const error = await errorOf(updateCartLine("0192-line", { qty: 0 }));
 
     expect([error.status, error.code]).toEqual([422, null]);
+  });
+});
+
+// --- Отправка заказа (#12, #114)
+
+const orderBody: GuestOrder = {
+  id: "0192-order",
+  status: "submitted",
+  currency: "AZN",
+  total: "9.00",
+  item_count: 2,
+  created_at: "2026-12-24T12:00:00Z",
+  items: [
+    {
+      id: "0192-order-item",
+      menu_item_id: "0192-item",
+      name: "Чечевичный суп",
+      qty: 2,
+      comment: "без лука",
+      unit_price: "4.50",
+      line_total: "9.00",
+    },
+  ],
+};
+
+describe("submitOrder", () => {
+  const body = {
+    idempotency_key: "3f1c0b7e-1111-4222-8333-444455556666",
+    cart_version: cartBody.version,
+  };
+
+  it.each([
+    [201, "создан"],
+    [200, "повтор ключа"],
+  ])(
+    "POST /api/guest/v1/orders: ответ %i (%s) возвращает заказ",
+    async (status) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(orderBody, status));
+      const controller = new AbortController();
+
+      await expect(submitOrder(body, controller.signal)).resolves.toEqual(
+        orderBody,
+      );
+
+      const [url, init] = lastCall();
+      expect([url, init?.method]).toEqual(["/api/guest/v1/orders", "POST"]);
+      expect(init?.headers).toEqual({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      });
+      expect(JSON.parse(init?.body as string)).toEqual(body);
+      expect(init?.signal).toBe(controller.signal);
+    },
+  );
+
+  it.each(["cart_changed", "cart_empty", "cart_has_unavailable"] as const)(
+    "AC-12: 409 %s → ApiError с кодом и актуальной корзиной",
+    async (code) => {
+      const cart: GuestCart = {
+        ...cartBody,
+        version: "fedcba9876543210fedcba9876543210",
+        total: "10.00",
+      };
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ detail: { code, cart } }, 409),
+      );
+
+      const error = await errorOf(submitOrder(body));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect([error.status, error.code]).toEqual([409, code]);
+      expect(error.cart).toEqual(cart);
+      expect(error.cart?.version).not.toBe(body.cart_version);
+      expect(error.message).not.toContain("без лука");
+    },
+  );
+
+  it.each([
+    [409, "idempotency_key_conflict"],
+    [422, "order_total_limit"],
+    [401, "visit_closed"],
+    [429, "rate_limited"],
+    [503, "try_again"],
+  ] as const)("ответ %i %s → корзины в ошибке нет", async (status, code) => {
+    // Даже если поле cart пришло: оно закреплено только за кодами CartErrorCode (DEC-022).
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: { code, cart: cartBody } }, status),
+    );
+
+    const error = await errorOf(submitOrder(body));
+
+    expect([error.status, error.code, error.cart]).toEqual([
+      status,
+      code,
+      null,
+    ]);
+  });
+
+  it.each([
+    ["нет поля", { code: "cart_changed" }],
+    ["null", { code: "cart_changed", cart: null }],
+    ["массив", { code: "cart_changed", cart: [] }],
+    ["строка", { code: "cart_changed", cart: "x" }],
+  ])("cart_changed без корзины (%s) → cart: null", async (_name, detail) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail }, 409));
+
+    const error = await errorOf(submitOrder(body));
+
+    expect([error.code, error.cart]).toEqual(["cart_changed", null]);
   });
 });

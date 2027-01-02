@@ -218,6 +218,9 @@ class Database:
                 pool_size=self._pool_size,
                 max_overflow=self._max_overflow,
                 pool_pre_ping=True,
+                # Текст ошибки БД уходит в лог (describe_error): без значений параметров — в них комментарии
+                # гостя и ключ идемпотентности (#12, NFR-3 spec).
+                hide_parameters=True,
                 connect_args={"server_settings": dict(SERVER_SETTINGS)},
             )
         return self._engine

@@ -120,6 +120,38 @@ def test_guest_cart_does_not_import_orders() -> None:
     assert not _imports_any(path, ("app.models.order",))
 
 
+def _importers(module: str) -> set[str]:
+    return {path.relative_to(APP_DIR).as_posix() for path in APP_DIR.rglob("*.py") if _imports_any(path, (module,))}
+
+
+def test_order_service_is_imported_only_by_guest_orders_router() -> None:
+    """#12 (ADR-12.6): заказ уходит только по кнопке гостя. Ни корзина, ни функции ИИ, ни другие модули
+    не импортируют сервис отправки; роутер подключает только ``create_app``."""
+    assert _importers("app.guest.orders") == {"api/guest_orders.py"}
+    assert _importers("app.api.guest_orders") <= {"main.py"}
+
+
+def test_order_service_does_not_import_ai_or_infrastructure() -> None:
+    """NFR-3: заказ фиксируется в БД без ИИ, шины событий, задач и внешних вызовов."""
+    path = APP_DIR / "guest" / "orders.py"
+    assert path.is_file()
+    forbidden = ("fastapi", "starlette", "anthropic", "httpx", "app.ai", "app.api", "app.core", "app.tasks")
+    assert not _imports_any(path, forbidden)
+
+
+def test_application_has_no_relative_imports() -> None:
+    """Сканеры границ видят только абсолютные импорты: ``from . import orders`` обошёл бы проверку."""
+    offenders = [
+        path.relative_to(APP_DIR).as_posix()
+        for path in APP_DIR.rglob("*.py")
+        if any(
+            isinstance(node, ast.ImportFrom) and node.level > 0
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+        )
+    ]
+    assert offenders == []
+
+
 def test_core_does_not_import_menu_sync() -> None:
     offenders = [
         path.relative_to(APP_DIR).as_posix()

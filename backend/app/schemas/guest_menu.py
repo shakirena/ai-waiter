@@ -153,8 +153,11 @@ class GuestCartOut(BaseModel):
     """Корзина визита (``GET /cart`` и ответы всех мутаций), строки — по ``created_at``.
 
     ``total`` и ``item_count`` — по строкам со ``status = ok``; ``has_unavailable`` — есть строки
-    ``unavailable``/``not_in_menu`` (заказ #12 с ними не отправится)."""
+    ``unavailable``/``not_in_menu`` (заказ #12 с ними не отправится); ``version`` — отпечаток состава и цен:
+    клиент возвращает его в ``cart_version`` при отправке заказа (ADR-12.2). Значения по умолчанию нет:
+    пропуск версии — ошибка."""
 
+    version: str
     currency: str
     lines: list[GuestCartLineOut]
     total: MoneyStr

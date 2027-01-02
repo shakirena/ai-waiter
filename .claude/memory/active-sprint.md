@@ -16,6 +16,17 @@
 
 *(пусто)*
 
+## Ready to Deploy (#12)
+
+- Feature #12 (оформление заказа: идемпотентность и перепроверка цены; backend, frontend, priority:high, size:l) и stories #103–#114. G1 и G2 PASS 2026-12-24, G3, G4 и G5 PASS 2026-12-29 — kanban:ready-to-deploy, qa:passed, security:passed. Ветка feature/12-place-order.
+  - Spec: docs/specs/feature-12-place-order.md; arch: docs/arch/feature-12-place-order.md (ADR-12.1…12.7); DEC-021…DEC-023; story memory — story-12.md. Миграций, env и настроек нет.
+  - Порядок: #103 → (#104, #105, #109, #110, #111, #113) → (#106, #107, #108, #112, #114).
+  - Вопросы владельцу Q-1…Q-5 закрыты 2026-12-29: приняты все рекомендации.
+  - Реализация: de8157b…c395b75 (developer), PR #115 (черновик); G4: https://github.com/shakirena/ai-waiter/issues/12#issuecomment-8178334629; security review: https://github.com/shakirena/ai-waiter/issues/12#issuecomment-8178297620 (LOW 2, INFO 4). DEC-024.
+  - Известно: test_scaled_worker.py::test_enqueued_task_is_processed_by_worker нестабилен (и до #12) — #118; в прогонах G5 не падал.
+  - G5 (b9f938b): 8 db-тестов (E-31, E-4 — обрыв точно на COMMIT, HTTP-гонки E-1 и E-6, E-5, E-13, E-29) и test_guest_body_errors.py. Прогон: unit 1943 passed и 14 xfailed (#117) за 41 с, db 442 passed за 91 с, frontend 170 passed; покрытие `app` 100% строк и ветвей; 8 мутаций блокировок и транзакции пойманы.
+  - TC: docs/test-cases/feature-12-place-order.md — 61 TC: авто 56 PASS, TC-103-004 FAIL (#117, до #12, не блокирует), статическая 1 PASS, ручные 3 не выполнены: TC-103-018 и TC-111-004 — G6, TC-104-009 — #13.
+
 ## Ready to Deploy (#10)
 
 - Feature #10 (API меню и корзины для гостя; backend, frontend, priority:high, size:l) и stories #88–#101 — kanban:ready-to-deploy, qa:passed, security:passed. G5 PASS 2026-12-24, G1 PASS 2026-11-24, G2 PASS 2026-12-13, G4 PASS 2026-12-16 (https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7760909619), security review PASS 2026-12-16 (https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7760583137). Ветка feature/10-guest-menu-cart, PR #102; коммиты: b5121e9 (анализ, стабы), 45a7b4e (лимиты из `tenants.settings["cart"]`, общий rate-limit HTTP), e7a7172 (сервисы меню и корзины), 96854ae (API `/api/guest/v1`, GZip в `create_app`), f85afcd (клиент frontend), aac9e6b (story memory); doc-sync после G4 — 2026-12-16. Developer: https://github.com/shakirena/ai-waiter/issues/10#issuecomment-7745624736.

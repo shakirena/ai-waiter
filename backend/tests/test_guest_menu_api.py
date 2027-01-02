@@ -122,7 +122,9 @@ def _cart() -> GuestCartOut:
         line_total=Decimal("9.00"),
         price_changed=False,
     )
-    return GuestCartOut(currency="AZN", lines=[line], total=Decimal("9.00"), item_count=2, has_unavailable=False)
+    return GuestCartOut(
+        version="v1", currency="AZN", lines=[line], total=Decimal("9.00"), item_count=2, has_unavailable=False
+    )
 
 
 class Recorder:
